@@ -1,0 +1,26 @@
+[package]
+name = "project"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+analysis.workspace = true
+anyhow.workspace = true
+blake3.workspace = true
+contracts.workspace = true
+imbl = { version = "=7.1.0", features = ["serde"] }
+memory.workspace = true
+object = { version = "=0.37.3", default-features = false, features = ["read_core", "std", "elf", "pe", "macho", "unaligned"] }
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+transactions.workspace = true
+
+[[test]]
+name = "storage_process"
+harness = false
+
+[lints]
+workspace = true

@@ -1,0 +1,22 @@
+[package]
+name = "revers-agents"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+async-channel = "2"
+process-wrap = { version = "=11.1.0", features = ["tokio1"] }
+serde.workspace = true
+serde_json.workspace = true
+tokio = { version = "1", features = ["io-util", "macros", "process", "rt", "sync", "time"] }
+uuid.workspace = true
+revers-bash = { path = "../bash" }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,27 @@
+[package]
+name = "revers-views"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+test-support = []
+
+[dependencies]
+anyhow.workspace = true
+gpui-kit = { version = "=1.2.0", features = ["tree-sitter", "tree-sitter-c"] }
+revers-api.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+gpui-kit = { version = "=1.2.0", features = ["test-support"] }
+tempfile.workspace = true
+
+[[test]]
+name = "worker_process"
+harness = false
+
+[lints]
+workspace = true

@@ -1,0 +1,17 @@
+[package]
+name = "revers-debug-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+gpui-kit = "=1.2.0"
+revers-debug = { path = "../debug" }
+revers-environments = { path = "../environments" }
+serde_json.workspace = true
+dunce = "1"
+
+[lints]
+workspace = true

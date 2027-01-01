@@ -1,0 +1,18 @@
+[package]
+name = "memory"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+contracts.workspace = true
+elsa = "=1.11.2"
+imbl = "=7.1.0"
+memchr = "2"
+object = { version = "=0.37.3", default-features = false, features = ["read_core", "std", "elf", "pe", "macho", "unaligned"] }
+serde.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

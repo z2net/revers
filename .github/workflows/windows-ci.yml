@@ -1,0 +1,50 @@
+name: Reusable Windows CI
+
+on:
+  workflow_call:
+    outputs:
+      tested_sha:
+        description: The checked out revision whose tests and build passed
+        value: ${{ jobs.windows.outputs.tested_sha }}
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Native fixtures and build
+    runs-on: windows-2025
+    timeout-minutes: 45
+    outputs:
+      tested_sha: ${{ steps.verify.outputs.tested_sha }}
+    env:
+      CARGO_TERM_COLOR: never
+      PROPTEST_RNG_SEED: '1'
+      REVERS_TOOLCHAIN: 1.101.0-x86_64-pc-windows-msvc
+    steps:
+      - name: Validate caller event
+        shell: pwsh
+        env:
+          CALLER_EVENT: ${{ github.event_name }}
+          CALLER_REF: ${{ github.ref }}
+          CALLER_BASE: ${{ github.base_ref }}
+        run: |
+          $push = $env:CALLER_EVENT -ceq 'push' -and $env:CALLER_REF -cin @('refs/heads/dev/main','refs/heads/main')
+          $pr = $env:CALLER_EVENT -ceq 'pull_request' -and $env:CALLER_BASE -cin @('dev/main','main')
+          if (!$push -and !$pr) { throw 'Windows CI only accepts pushes and pull requests for dev/main and main.' }
+          "CARGO_HOME=$(Join-Path $env:RUNNER_TEMP 'revers-cargo')" | Add-Content -LiteralPath $env:GITHUB_ENV -Encoding utf8
+          "RUSTUP_HOME=$(Join-Path $env:RUNNER_TEMP 'revers-rustup')" | Add-Content -LiteralPath $env:GITHUB_ENV -Encoding utf8
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Install pinned Rust and fetch locked dependencies
+        shell: pwsh
+        run: |
+          rustup toolchain install $env:REVERS_TOOLCHAIN --profile minimal
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          rustup run $env:REVERS_TOOLCHAIN cargo fetch --locked --target x86_64-pc-windows-msvc
+      - name: Run fixture tests and build both programs
+        id: verify
+        shell: pwsh
+        run: ./scripts/ci/windows-tests.ps1

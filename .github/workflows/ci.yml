@@ -1,0 +1,230 @@
+name: CI
+
+on:
+  push:
+    branches: [dev/main, main]
+  pull_request:
+    branches: [dev/main, main]
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.number) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  verify:
+    name: Windows verification
+    uses: ./.github/workflows/windows-ci.yml
+
+  version:
+    name: Detect a main version transition
+    needs: verify
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'z2net/revers'
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.change.outputs.version }}
+      prerelease: ${{ steps.change.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - id: change
+        env:
+          TESTED_SHA: ${{ needs.verify.outputs.tested_sha }}
+        run: python scripts/release/version-change.py
+
+  package:
+    name: Package Revers for Windows x64
+    needs: [verify, version]
+    if: needs.version.outputs.version != ''
+    runs-on: windows-2025
+    timeout-minutes: 120
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    env:
+      REVERS_TOOLCHAIN: 1.101.0-x86_64-pc-windows-msvc
+      RELEASE_VERSION: ${{ needs.version.outputs.version }}
+      TESTED_SHA: ${{ needs.verify.outputs.tested_sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Prepare isolated Rust directories
+        shell: pwsh
+        run: |
+          "CARGO_HOME=$(Join-Path $env:RUNNER_TEMP 'revers-cargo')" | Add-Content -LiteralPath $env:GITHUB_ENV -Encoding utf8
+          "RUSTUP_HOME=$(Join-Path $env:RUNNER_TEMP 'revers-rustup')" | Add-Content -LiteralPath $env:GITHUB_ENV -Encoding utf8
+      - name: Build both Windows release executables
+        timeout-minutes: 60
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $revision = git rev-parse HEAD
+          if ($LASTEXITCODE -or $revision -cne $env:TESTED_SHA -or $revision -cne $env:GITHUB_SHA) { throw 'Unexpected release checkout.' }
+          rustup toolchain install $env:REVERS_TOOLCHAIN --profile minimal
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          rustup run $env:REVERS_TOOLCHAIN cargo fetch --locked --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $previousFlags = $env:RUSTFLAGS
+          try {
+            $env:RUSTFLAGS = '-C target-feature=+crt-static'
+            rustup run $env:REVERS_TOOLCHAIN cargo build -p revers -p revers-environments --release --locked --offline --target x86_64-pc-windows-msvc
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          } finally {
+            $env:RUSTFLAGS = $previousFlags
+          }
+      - name: Collect and verify the portable release payload
+        timeout-minutes: 45
+        shell: pwsh
+        run: |
+          $cargo = Join-Path $env:RUSTUP_HOME "toolchains/$env:REVERS_TOOLCHAIN/bin/cargo.exe"
+          ./scripts/release/package-windows.ps1 -Version $env:RELEASE_VERSION -Commit $env:TESTED_SHA -Cargo $cargo
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload
+        with:
+          name: revers-release-${{ github.run_id }}-${{ github.run_attempt }}
+          path: target/release-artifact/
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    name: Publish the tested version
+    needs: [verify, version, package]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'z2net/revers' && needs.version.outputs.version != ''
+    runs-on: ubuntu-24.04
+    concurrency:
+      group: release-${{ needs.version.outputs.version }}
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.package.outputs.artifact }}
+          path: ${{ runner.temp }}/revers-release
+          digest-mismatch: error
+      - name: Verify the artifact and publish a complete draft
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ needs.version.outputs.version }}
+          RELEASE_PRERELEASE: ${{ needs.version.outputs.prerelease }}
+          TESTED_SHA: ${{ needs.verify.outputs.tested_sha }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $sha = $env:TESTED_SHA
+          $version = $env:RELEASE_VERSION
+          if ($sha -cne $env:GITHUB_SHA -or $sha -cnotmatch '^[a-f0-9]{40}$' -or
+              $version -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.+-]+)?$' -or
+              $env:GITHUB_EVENT_NAME -cne 'push' -or $env:GITHUB_REF -cne 'refs/heads/main' -or
+              $env:GITHUB_REPOSITORY -cne 'z2net/revers') { throw 'Unexpected release identity.' }
+          $tag = "v$version"
+          $prerelease = $env:RELEASE_PRERELEASE -ceq 'true'
+          $latest = if ($prerelease) { 'false' } else { 'legacy' }
+          $safeVersion = $version.Replace('+', '_')
+          $assetNames = @("revers-v$safeVersion-windows-x64.zip", "revers-v$safeVersion-gnu-source.zip", 'SHA256SUMS')
+          $directory = Join-Path $env:RUNNER_TEMP 'revers-release'
+          $manifest = Get-Content -Raw -LiteralPath (Join-Path $directory 'release-manifest.json') | ConvertFrom-Json
+          if ($manifest.commit -cne $sha -or $manifest.version -cne $version -or
+              $manifest.assets.Count -ne $assetNames.Count -or
+              @(Compare-Object -CaseSensitive $assetNames @($manifest.assets.name)).Count) {
+              throw 'Artifact manifest does not describe this release.'
+          }
+          $digests = foreach ($name in $assetNames) {
+              $file = Get-Item -LiteralPath (Join-Path $directory $name)
+              $declared = $manifest.assets | Where-Object name -CEQ $name
+              $actual = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+              if (!$file.Length -or $declared.sha256 -cne $actual -or $declared.size -ne $file.Length) {
+                  throw "Release asset does not match the manifest: $name"
+              }
+              $actual
+          }
+          $checksums = @("$($digests[0])  $($assetNames[0])", "$($digests[1])  $($assetNames[1])")
+          $supplied = @(Get-Content -LiteralPath (Join-Path $directory 'SHA256SUMS'))
+          if (@(Compare-Object -CaseSensitive $checksums $supplied).Count) { throw 'SHA256SUMS does not match the archives.' }
+
+          $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = 'application/vnd.github+json'; 'X-GitHub-Api-Version' = '2026-03-10' }
+          $api = "https://api.github.com/repos/$env:GITHUB_REPOSITORY"
+          function Invoke-ReleaseApi([string]$method, [string]$path, $body = $null, [int[]]$expected = @(200)) {
+              $arguments = @{ Method = $method; Uri = "$api/$path"; Headers = $headers; SkipHttpErrorCheck = $true; StatusCodeVariable = 'status' }
+              if ($null -ne $body) { $arguments.Body = $body | ConvertTo-Json -Depth 4 -Compress; $arguments.ContentType = 'application/json' }
+              $payload = Invoke-RestMethod @arguments
+              if ([int]$status -notin $expected) { throw "GitHub $method $path returned HTTP $status." }
+              [pscustomobject]@{ code = [int]$status; value = $payload }
+          }
+          $tagPath = 'git/ref/tags/' + [uri]::EscapeDataString($tag)
+          function Assert-ReleaseTag($reference) {
+              $object = $reference.object
+              for ($depth = 0; $object.type -ceq 'tag' -and $depth -lt 8; $depth++) {
+                  if ($object.sha -cnotmatch '^[a-f0-9]{40}$') { throw 'Malformed annotated tag.' }
+                  $object = (Invoke-ReleaseApi GET "git/tags/$($object.sha)").value.object
+              }
+              if ($object.type -cne 'commit' -or $object.sha -cne $sha) { throw "Existing tag $tag points to a different revision." }
+          }
+          $reference = Invoke-ReleaseApi GET $tagPath $null @(200,404)
+          if ($reference.code -eq 200) { Assert-ReleaseTag $reference.value }
+          $matches = @()
+          for ($page = 1; ; $page++) {
+              $list = @((Invoke-ReleaseApi GET "releases?per_page=100&page=$page").value)
+              $matches += @($list | Where-Object { $_.tag_name -ceq $tag })
+              if ($list.Count -lt 100) { break }
+          }
+          if ($matches.Count -gt 1) { throw "Multiple releases exist for $tag." }
+          $release = if ($matches.Count -eq 1) { $matches[0] } else { $null }
+          $marker = "<!-- revers-ci-v1 $sha $($digests -join ' ') -->"
+          if ($null -ne $release) {
+              $recorded = [regex]::Match($release.body, '<!-- revers-ci-v1 ([a-f0-9]{40}) ([a-f0-9]{64}) ([a-f0-9]{64}) ([a-f0-9]{64}) -->')
+              if (!$recorded.Success -or $recorded.Groups[1].Value -cne $sha -or $reference.code -ne 200 -or
+                  $release.prerelease -ne $prerelease) { throw "Existing release $tag does not belong to this tested revision." }
+              if (!$release.draft) {
+                  $published = @((Invoke-ReleaseApi GET "releases/$($release.id)/assets?per_page=100").value)
+                  if ($published.Count -ne $assetNames.Count) { throw "Published release $tag does not have the recorded assets." }
+                  for ($i = 0; $i -lt $assetNames.Count; $i++) {
+                      $verified = @($published | Where-Object { $_.name -ceq $assetNames[$i] -and $_.state -ceq 'uploaded' -and
+                          $_.digest -ceq ('sha256:' + $recorded.Groups[$i + 2].Value) })
+                      if ($verified.Count -ne 1) { throw "Published release $tag has an asset mismatch." }
+                  }
+                  Write-Output "Verified existing release $tag for $sha."
+                  return
+              }
+              if (!$release.body.Contains($marker)) { throw "Draft $tag has different package bytes. Use its original verified artifact." }
+          } else {
+              if ($reference.code -eq 404) {
+                  Invoke-ReleaseApi POST 'git/refs' @{ ref = "refs/tags/$tag"; sha = $sha } @(201,422) | Out-Null
+                  Assert-ReleaseTag (Invoke-ReleaseApi GET $tagPath).value
+              }
+              $notes = "$marker`n`nPortable Windows x64 build for commit $sha. The GNU corresponding source is provided alongside the Windows archive. Verify both archives using SHA256SUMS."
+              $release = (Invoke-ReleaseApi POST 'releases' @{
+                  tag_name = $tag; target_commitish = $sha; name = "Revers $version"; body = $notes
+                  draft = $true; prerelease = $prerelease; make_latest = 'false'
+              } @(201)).value
+          }
+          $uploaded = @((Invoke-ReleaseApi GET "releases/$($release.id)/assets?per_page=100").value)
+          foreach ($item in $uploaded) {
+              $i = [Array]::IndexOf($assetNames, $item.name)
+              if ($i -lt 0 -or $item.state -cne 'uploaded' -or $item.digest -cne ('sha256:' + $digests[$i])) {
+                  throw "Draft $tag already has an unexpected asset."
+              }
+          }
+          for ($i = 0; $i -lt $assetNames.Count; $i++) {
+              $name = $assetNames[$i]
+              if ($name -cin $uploaded.name) { continue }
+              $upload = "https://uploads.github.com/repos/$env:GITHUB_REPOSITORY/releases/$($release.id)/assets?name=$([uri]::EscapeDataString($name))"
+              $file = Get-Item -LiteralPath (Join-Path $directory $name)
+              $asset = Invoke-RestMethod -Method Post -Uri $upload -Headers $headers -ContentType 'application/octet-stream' -InFile $file.FullName
+              if ($asset.name -cne $name -or $asset.state -cne 'uploaded' -or $asset.size -ne $file.Length -or
+                  $asset.digest -cne ('sha256:' + $digests[$i])) { throw "GitHub did not verify uploaded bytes for $name." }
+          }
+          Assert-ReleaseTag (Invoke-ReleaseApi GET $tagPath).value
+          $public = (Invoke-ReleaseApi PATCH "releases/$($release.id)" @{ draft = $false; make_latest = $latest }).value
+          if ($public.draft -or $public.tag_name -cne $tag) { throw 'GitHub did not confirm the intended published release.' }
+          Write-Output $public.html_url

@@ -1,0 +1,248 @@
+{
+  "upstream": [
+    {
+      "packages": ["gpui-kit-1.2.0"],
+      "repository": "longbridge/gpui-kit",
+      "revision": "418ca9386eed10fc33e1d2bf778fb987180366b5",
+      "files": {
+        "LICENSE-APACHE": "d1b0449e5478c574ba4f686c2656df7fe77d66821a61f8b6ed3378a58ed9a811"
+      }
+    },
+    {
+      "packages": ["mxc-sdk-1.3.0"],
+      "repository": "microsoft/mxc",
+      "revision": "6ed7dd96129b1acce9abcf612a353e5ef93cf20c",
+      "files": {
+        "LICENSE.md": "d9a1b1e30d633d5732ea18e3cba9538d293ebc53e1a9e4e96ab739e0c5c4f1cb"
+      }
+    },
+    {
+      "packages": ["flatbuffers-25.12.19"],
+      "repository": "google/flatbuffers",
+      "revision": "7e163021e59cca4f8e1e35a7c828b5c6b7915953",
+      "files": {
+        "LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+      }
+    },
+    {
+      "packages": ["tracelogging-1.2.4"],
+      "repository": "microsoft/tracelogging",
+      "revision": "bdd914bd827ff6b9d6d65972d622834fdf04518a",
+      "files": {
+        "LICENSE": "7dc541691bf807a74bf7c1090662712af131571f9be8fb8a6f6c1e6dbfbe2fbb"
+      }
+    },
+    {
+      "packages": ["tracelogging_macros-1.2.3"],
+      "repository": "microsoft/tracelogging",
+      "revision": "4d3c8b02da568d34daf977db7052a819ab4b18ec",
+      "files": {
+        "LICENSE": "7dc541691bf807a74bf7c1090662712af131571f9be8fb8a6f6c1e6dbfbe2fbb"
+      }
+    },
+    {
+      "packages": ["accesskit-0.24.1"],
+      "repository": "AccessKit/accesskit",
+      "revision": "a55d3e1a18bb9ef0e4bccc9083fb13c3e0ad8969",
+      "files": {
+        "LICENSE-APACHE": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
+        "LICENSE-MIT": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
+        "LICENSE.chromium": "845022e0c1db1abb41a6ba4cd3c4b674ec290f3359d9d3c78ae558d4c0ed9308"
+      }
+    },
+    {
+      "packages": ["accesskit-0.25.2"],
+      "repository": "AccessKit/accesskit",
+      "revision": "f3026222559c7f5f46d8f25cb7404de68eb149f0",
+      "files": {
+        "LICENSE-APACHE": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
+        "LICENSE-MIT": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
+        "LICENSE.chromium": "845022e0c1db1abb41a6ba4cd3c4b674ec290f3359d9d3c78ae558d4c0ed9308"
+      }
+    },
+    {
+      "packages": ["accesskit_windows-0.35.3","accesskit_consumer-0.39.3"],
+      "repository": "AccessKit/accesskit",
+      "revision": "6d0a5fef47a2b4a4395b8689eb6db9d35874f7f8",
+      "files": {
+        "LICENSE-APACHE": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
+        "LICENSE-MIT": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
+        "LICENSE.chromium": "845022e0c1db1abb41a6ba4cd3c4b674ec290f3359d9d3c78ae558d4c0ed9308"
+      }
+    },
+    {
+      "packages": ["accesskit_windows-0.34.0","accesskit_consumer-0.38.0"],
+      "repository": "AccessKit/accesskit",
+      "revision": "c88605b96d04431f9c3c792464a0f2f253480e94",
+      "files": {
+        "LICENSE-APACHE": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
+        "LICENSE-MIT": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
+        "LICENSE.chromium": "845022e0c1db1abb41a6ba4cd3c4b674ec290f3359d9d3c78ae558d4c0ed9308"
+      }
+    },
+    {
+      "packages": ["lyon_path-1.0.19"],
+      "repository": "nical/lyon",
+      "revision": "56219c95c658d4f39de7b190d98e57d5773ba241",
+      "files": {
+        "LICENSE-APACHE": "216486f29671a4262efe32af6d84a75bef398127f8c5f369b5c8305983887a06",
+        "LICENSE-MIT": "80f275e90d799911ed3830a7f242a2ef5a4ade2092fe0aa07bfb2d2cf2f2b95e"
+      }
+    },
+    {
+      "packages": ["lyon_geom-1.0.20"],
+      "repository": "nical/lyon",
+      "revision": "db98d26a1a90076a7a894262dcb51117eef643c8",
+      "files": {
+        "LICENSE-APACHE": "216486f29671a4262efe32af6d84a75bef398127f8c5f369b5c8305983887a06",
+        "LICENSE-MIT": "80f275e90d799911ed3830a7f242a2ef5a4ade2092fe0aa07bfb2d2cf2f2b95e"
+      }
+    },
+    {
+      "packages": ["profiling-1.0.18","profiling-procmacros-1.0.18"],
+      "repository": "aclysma/profiling",
+      "revision": "8271551172eb6fa4cba47369aedd93790c623df9",
+      "files": {
+        "LICENSE-APACHE": "10d30a673cd5e9349bdc02aeb48f14b3386d27d0da32df8f0a555d4aa16aa551",
+        "LICENSE-MIT": "c8167fdeeed46d3f244d3f85c5bf998ce889343691c32be2c61a8bc4b5c08333"
+      }
+    },
+    {
+      "packages": ["taffy-0.16.1"],
+      "repository": "DioxusLabs/taffy",
+      "revision": "d0ab9cf7344d702d2d24774d31e5237bde989c14",
+      "files": {
+        "LICENSE": "f97daf1a0124413dccf399a4e6626b4b74acd05282f80b6d64ac82225650b77a"
+      }
+    },
+    {
+      "packages": ["tree-sitter-bash-0.23.3"],
+      "repository": "tree-sitter/tree-sitter-bash",
+      "revision": "487734f87fd87118028a65a4599352fa99c9cde8",
+      "files": {
+        "LICENSE": "49bf33cf78ef5897e4e161ce1517df7de1ae5042a65b6bcfd44401e0fc606559"
+      }
+    },
+    {
+      "packages": ["tree-sitter-cpp-0.23.4"],
+      "repository": "tree-sitter/tree-sitter-cpp",
+      "revision": "f41e1a044c8a84ea9fa8577fdd2eab92ec96de02",
+      "files": {
+        "LICENSE": "2e0110e07abef7c2548b26ec9d6969775617ca539a0dc8dbeeb14d6452c711d1"
+      }
+    },
+    {
+      "packages": ["tree-sitter-javascript-0.23.1"],
+      "repository": "tree-sitter/tree-sitter-javascript",
+      "revision": "3a837b6f3658ca3618f2022f8707e29739c91364",
+      "files": {
+        "LICENSE": "2e0110e07abef7c2548b26ec9d6969775617ca539a0dc8dbeeb14d6452c711d1"
+      }
+    },
+    {
+      "packages": ["tree-sitter-json-0.24.8"],
+      "repository": "tree-sitter/tree-sitter-json",
+      "revision": "ee35a6ebefcef0c5c416c0d1ccec7370cfca5a24",
+      "files": {
+        "LICENSE": "2e0110e07abef7c2548b26ec9d6969775617ca539a0dc8dbeeb14d6452c711d1"
+      }
+    },
+    {
+      "packages": ["tree-sitter-python-0.23.6"],
+      "repository": "tree-sitter/tree-sitter-python",
+      "revision": "bffb65a8cfe4e46290331dfef0dbf0ef3679de11",
+      "files": {
+        "LICENSE": "d724405ce238a22c0d35769c5a36b386ad5958192efe8bbb304fb2896254575f"
+      }
+    },
+    {
+      "packages": ["tree-sitter-toml-ng-0.7.0"],
+      "repository": "tree-sitter-grammars/tree-sitter-toml",
+      "revision": "64b56832c2cffe41758f28e05c756a3a98d16f41",
+      "files": {
+        "LICENSE": "b727eee929bee836e8102cecf749a795b199f291b58c885bcd81cae727ac5a46"
+      }
+    },
+    {
+      "packages": ["tree-sitter-typescript-0.23.2"],
+      "repository": "tree-sitter/tree-sitter-typescript",
+      "revision": "f975a621f4e7f532fe322e13c4f79495e0a7b2e7",
+      "files": {
+        "LICENSE": "49bf33cf78ef5897e4e161ce1517df7de1ae5042a65b6bcfd44401e0fc606559"
+      }
+    },
+    {
+      "packages": ["svg_fmt-0.4.5"],
+      "repository": "nical/rust_debug",
+      "revision": "93f414cd572b5c2781df93dbdc068ed13443d05a",
+      "files": {
+        "LICENSE": "7e98bed7f100747aaae7d82ab94fbe6b76fd6b84b09a3aaa413bff8196d0fbb1"
+      }
+    },
+    {
+      "packages": ["rust-i18n-macro-4.2.4","rust-i18n-support-4.2.4"],
+      "repository": "longbridge/rust-i18n",
+      "revision": "5f3ea5ba03395f2f2908e3587e01788cfdfd3555",
+      "files": {
+        "LICENSE": "d6fde6c28ecbccfc7f6d97c0badbb14bbea2cc8f5e81a8c1537204bdfed9a6d5"
+      }
+    },
+    {
+      "packages": ["anes-0.1.6"],
+      "repository": "zrzka/anes-rs",
+      "revision": "378ac7461ecac29fde9e10df7b08359d1315a9ad",
+      "files": {
+        "LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+        "LICENSE-MIT": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+      }
+    },
+    {
+      "packages": ["crc-catalog-2.5.0"],
+      "repository": "akhilles/crc-catalog",
+      "revision": "ed4ad631f22b05055c21a3a4127eb7cf6d75bb62",
+      "files": {
+        "LICENSES/Apache-2.0.txt": "d3cdb764b98283ee7c3a3cea8d374e2a2957322374378d1f3263f4d512741fc3",
+        "LICENSES/MIT.txt": "5ef8fcfb6cccec8fcae043c834099a60c8b7406408db576e026d2b7e67dc5cf5"
+      }
+    }
+  ],
+  "apache": {
+    "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+    "packages": {
+      "boltz-terminal-0.5.0": "0cb7264d1f054491fd4fa99f526bec9ce31035de8a014ced963d0125c267f34f",
+      "mac-0.1.1": "c41e0c4fef86961ac6d6f8a82609f55f31b05e4fce149ac5710e439df7619ba4"
+    }
+  },
+  "boltz_vendor": [
+    {
+      "directory": "rust-stdlib",
+      "repository": "rust-lang/rust",
+      "revision": "6707bf0f59485cf054ac1095725df43220e4be20",
+      "files": {
+        "COPYRIGHT": "172020dbfd5b53a226dfde77616190a48dcff519b0bc0e6deb91a8450782c4af",
+        "LICENSE-APACHE": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
+        "LICENSE-MIT": "b71bd43a069ca0641a9ecfe585ca7b3c53b5cc1608f8b68321168698e28b5ea1"
+      }
+    },
+    {
+      "directory": "alacritty-terminal",
+      "repository": "alacritty/alacritty",
+      "revision": "cb3a79dbf6472740daca8440d5166c1d4af5029e",
+      "files": {
+        "LICENSE-APACHE": "8884289e3969c089cd556c53fa1d3f51d86b29e52a8c1d660a55ce8292986910"
+      }
+    }
+  ],
+  "seahash": {
+    "package": "seahash-4.1.0",
+    "crate_sha256": "1c107b6f4780854c8b126e228ea8869f4d7b71260f962fefb57b996b8959ba6b",
+    "spdx_revision": "8a04f0303d95c4f932210b118588c662665bd383",
+    "spdx_sha256": "455bd66673f62308a8d99f68632a8f113bceb0e76548938b64716d4fc8a32618"
+  },
+  "mpl_sources": {
+    "dwrote-0.11.5": "9e1b35532432acc8b19ceed096e35dfa088d3ea037fe4f3c085f1f97f33b4d02",
+    "imbl-7.1.0": "0f57620c9602ad7ade7ff5ab28d93b44d1de60fa7950e5f361ddeb2993af109e",
+    "imbl-sized-chunks-0.2.0": "2a0813be332553f857953298749fa19549e8b61b80589757c29b4e2a804fa9c6",
+    "option-ext-0.2.0": "04744f49eae99ab78e0d5c0b603ab218f515ea8cfe5a456d7629ad883a3b6e7d"
+  }
+}

@@ -1,12 +1,14 @@
-# Как сообщить об уязвимости Revers
+# Reporting a vulnerability in Revers
 
-Отправьте [приватный отчёт GitHub](https://github.com/z2net/revers/security/advisories/new).
-На странице репозитория этот путь доступен через **Security → Advisories → Report a vulnerability**.
-Обычные дефекты и предложения можно оставить в [публичных Issues](https://github.com/z2net/revers/issues/new/choose).
+[Русский](docs/ru/SECURITY.md) · [简体中文](docs/zh/SECURITY.md)
 
-В приватном отчёте укажите версию или коммит Revers, ОС, затронутую функцию, условия проявления
-и возможное влияние. Если полезно, добавьте обезличенный пример, который вам разрешено передавать.
-Уберите ключи, личные данные и лишние сведения из журналов и вложений. Для обращения о запуске
-укажите выбранную среду выполнения, исключив секреты из команды и её переменных окружения.
+Submit a [private GitHub report](https://github.com/z2net/revers/security/advisories/new).
+On the repository, choose **Security → Advisories → Report a vulnerability**. For general bugs and feature
+requests, use [public Issues](https://github.com/z2net/revers/issues/new/choose).
 
-Обсуждайте детали в приватном отчёте до согласованного раскрытия с сопровождающими проекта.
+Include the Revers version or commit, operating system, affected feature, conditions, and possible impact.
+If useful, attach a sanitized example you have permission to share. Remove keys, personal data, and
+unrelated information from logs and attachments. For a launch issue, identify the selected execution
+environment and redact secrets from commands and environment variables.
+
+Discuss details in the private report until you and the maintainers agree on disclosure.

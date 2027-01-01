@@ -1,119 +1,129 @@
 # Changelog
 
+[Русский](docs/ru/CHANGELOG.md) · [简体中文](docs/zh/CHANGELOG.md)
+
 ## [Unreleased]
 
 ### Added
 
-- В **Source** появились поиск и замена в открытом файле, переход к строке и столбцу, команды для строк и переключение между вкладками. **Go to File** ищет файлы по пути, а поиск по проекту учитывает несохранённый текст открытых вкладок.
+- **Source** adds find and replace in the open file, go to line and column, line commands, and tab switching. **Go to File** searches by path, and project search includes unsaved text from open tabs.
 
-- **Settings** импортирует из выбранного файла Zed размер шрифта, ширину табуляции, перенос строк и показ номеров строк. Предварительный просмотр показывает поддержанные значения, которые можно перенести и сохранить через **Apply**.
+- **Settings** imports font size, tab width, line wrapping, and line-number visibility from a selected Zed file. Preview shows the supported values before you transfer and save them with **Apply**.
 
-- В **Settings → Keyboard Shortcuts** можно просмотреть профиль клавиш Zed перед применением. Revers переносит поддержанные редакторские команды, в том числе часть команд Vim, Helix и Emacs. Обзор показывает пропущенные привязки, а настройки позволяют вернуть штатную раскладку.
+- **Settings → Keyboard Shortcuts** previews Zed keymap profiles and shows which bindings Revers can apply. Supported bindings include editor commands in Vim, Helix, and Emacs modes and commands for workbench panels such as Git, Run, Debug, the terminal, and Hex. Previewing another platform leaves the current profile active.
 
-- Подсказки в палитре команд и меню рабочего пространства показывают действующие клавиши с учётом фокуса. Переключатель недавних исходников предлагает открытые вкладки в порядке последней активации.
+- Command palette and workspace menu hints show the active shortcuts for the current focus. The recent source switcher lists open tabs in activation order.
 
-- В совместимых профилях клавиш **F9** переключает точку останова на текущей строке сохранённого исходника.
+- When the active profile binds **F9** to breakpoint toggling, the key toggles a breakpoint on the current line of the focused, saved source file.
 
-- **Git Changes** показывает подготовленные и неподготовленные изменения, новые файлы и текстовые различия. Из строки различий можно перейти в **Source**.
+- **Git Changes** shows staged and unstaged changes, new files, and text diffs. Navigate to **Source** from a changed line.
 
-- В **Source** можно явно подключить доверенный локальный языковой сервер и использовать диагностику, переходы к определениям и использованиям, подсказки и дополнение. Переименование показывает правки до применения к открытым буферам.
+- **Source** can connect to an explicitly approved local language server for diagnostics, definitions, references, hover information, and completion. Rename previews edits before applying them to open buffers.
 
-- **Run Project Task…** читает задачи из `.zed/tasks.json` и показывает команду, рабочую папку и назначение перед запуском. Повтор задачи заново открывает обзор для подтверждения.
+- **Run Project Task…** reads tasks from `.zed/tasks.json` and previews the command, working folder, and destination. Repeating a task opens the review for confirmation again.
 
-- **Extensions → Environments** позволяет просмотреть и импортировать профили установленных сред, подтвердить доверие к ним и выбрать назначения **Run** и **Debug** независимо. Для конкретного запуска **Run** показывает входные файлы и параметры до подтверждения.
+- **Extensions → Environments** previews and imports installed environment profiles, confirms trust, and selects **Run** and **Debug** destinations independently. **Run** shows the selected inputs and settings before confirmation.
 
-- В **Extensions → Environments** доступен встроенный **Windows PSE** с явным включением и проверкой доступности. На совместимой Windows его можно выбрать для изолированного запуска консольных Win32 `.exe` с входами только для чтения и отдельной папкой результатов.
+- **Extensions → Environments** adds built-in **Windows PSE** with explicit enablement and an availability check. On a compatible Windows host, it runs console Win32 `.exe` files with read-only inputs and a separate results directory.
 
-- Добавлено [руководство по средам запуска и отладки](docs/environments.md) для Docker, Windows Sandbox, Windows PSE и сторонних провайдеров Bridge v1.
+- Added a [Run and Debug environments guide](docs/environments.md) for Docker, Windows Sandbox, Windows PSE, and third-party Bridge v1 providers.
 
-- Добавлены условия лицензирования Revers, инструкции для участников и две формы GitHub для ошибок и предложений. Политика безопасности описывает приватный канал для сообщений об уязвимостях.
+- Added the Revers license terms, contribution guidance, and two GitHub forms for bugs and proposals. The security policy describes private vulnerability reporting.
 
-- **Welcome** открывает редактор, файлы, папки, образы и панель агента. В **Settings** можно выбрать стартовую страницу и сохранить параметры редактора в профиле пользователя.
+- **Welcome** opens the editor, files, folders, images, and the agent panel. **Settings** sets the startup page and saves editor preferences in the user profile.
 
-- **Extensions** позволяет искать и отключать встроенные языки и устанавливать декларативные привязки к ним из локального JSON. В каталог входит пример **C++ Headers** для `.hh` и `.hxx`.
+- **Extensions** searches and disables built-in languages and installs declarative language mappings from local JSON. The catalog includes a **C++ Headers** example for `.hh` and `.hxx`.
 
-- **Memory Dump** в **Debug** сохраняет диапазон памяти собственной программы в отдельный файл без перезаписи, пока выполнение приостановлено в отладчике.
+- **Memory Dump** in **Debug** saves a memory range from your own program to a separate file without overwriting an existing one while the debugger has stopped the program.
 
-- **Live Memory** в **Debug** просматривает и ищет значения в заданном диапазоне памяти собственной программы при полной остановке. **Refine** сравнивает найденные адреса на следующей остановке.
+- **Live Memory** in **Debug** reads and searches the selected memory range of your own program when it is fully stopped. **Refine** compares found addresses at the next stop.
 
-- В Hex появились поиск по байтам с маской и по тексту UTF-8, переход по файловому смещению и правка рабочих байтов с предварительным просмотром, отменой, повтором и экспортом рабочей копии. Поиск и переход сохраняют выравнивание строк.
+- Hex adds masked byte and UTF-8 text search, jumps by file offset, and working-byte edits with preview, undo, redo, and working-copy export. Search and jumps preserve row alignment.
 
-- **Run** запускает сохранённые `.sh` и `.bash` через GNU Bash из каталога скрипта. Вывод и остановка доступны в отдельной вкладке **Run**. Ручной терминал продолжает работать.
+- **Run** launches saved `.sh` and `.bash` files through GNU Bash from the script directory. The separate **Run** tab shows output and provides Stop. The interactive terminal remains running.
 
-- **Open in Hex** доступен из дерева файлов и после отказа открыть файл как UTF-8. Таблица связывает адрес, байт и ASCII, перестраивает строки в узкой панели и поддерживает навигацию с клавиатуры. Повторное открытие того же образа без указания адреса сохраняет начало страницы и выбранный байт.
+- **Open in Hex** is available from the file tree and after a file cannot open as UTF-8. The table connects the address, byte and ASCII, reflows rows on narrow panels, and supports keyboard navigation. Reopening the same image without an address preserves the page start and selected byte.
 
-- Общий рабочий каталог для IDE и ADE, дерево файлов, вкладки исходников, панели анализа и навигации. Редактор показывает конфликт с изменившейся версией файла.
+- IDE and ADE share a workspace folder, file tree, source tabs, and analysis and navigation panels. The editor shows conflicts with changed file versions.
 
-- Выбор среза Universal Mach-O с сохранением идентификатора среза и ограничением чтения и правок его диапазоном.
+- Universal Mach-O slice selection saves the slice identifier and limits reads and edits to its range.
 
-- Выбор встроенного языка SLEIGH и ABI для raw-образов с поиском, проверкой пары и сохранением при повторном открытии проекта.
+- Raw images support searchable selection of a built-in SLEIGH language and ABI, validation of the pair, and persistence when reopening a project.
 
-- Переход из псевдокода к подтверждённым инструкциям и возврат к прежнему выделению. Отчёт ссылок показывает места вызовов, переходов и подтверждённых обращений к данным.
+- Navigate from pseudocode to confirmed instructions and back to the previous selection. The references report lists calls, branches, and confirmed data references.
 
-- Отчёты файловых и отладочных символов, типов, секций и релокаций, выбор проверенной PDB и переход к исходной строке из DWARF и PDB.
+- Added reports for file and debug symbols, types, sections, and relocations, selection of a verified PDB, and navigation to source lines from DWARF and PDB.
 
-- Проекции адресных пространств показывают исходные или рабочие байты, преобразования отображения и недоступные диапазоны отдельно от виртуальной памяти.
+- Address-space views show original or working bytes, mapping transformations, and unavailable ranges separately from virtual memory.
 
-- Экспорт исходной и рабочей копии, текущей страницы анализа в JSON и пользовательских наблюдений в SARIF.
+- Export original and working copies, the current analysis page as JSON, and user observations as SARIF.
 
-- Панель отладки DAP запускает явно выбранную программу и показывает остановки, точки останова, кадры, регистры и доступные байты памяти.
+- The DAP panel launches an explicitly selected program and shows stops, breakpoints, frames, registers, and accessible memory bytes.
 
-- Интерактивный GNU Bash и независимые треды ACP с черновиками, вложениями, разрешениями, отменой и отдельными заданиями Bash.
+- Interactive GNU Bash and independent ACP threads support drafts, attachments, permissions, cancellation, and separate Bash tasks.
 
-- Внешние клиенты MCP могут читать сохранённый снимок проекта по stdio через `revers --mcp <path>`.
+- External MCP clients can read a saved project snapshot over stdio through `revers --mcp <path>`.
 
-- Общий API связывает отчёты с версией документа, ищет байты и строки, показывает вызовы и блоки x86.
+- A shared API ties reports to a document revision, searches bytes and strings, and reports x86 calls and blocks.
 
-- Проект сохраняет имена, типы, комментарии, закладки и правки байтов отдельно от оригинала и замечает внешние изменения.
+- The project stores names, types, comments, bookmarks, and byte edits separately from the original and detects external changes.
 
-- Описаны единая навигация IDE и ADE на GPUI Kit, связь с ядром и отладчиком, подключение агентов через ACP, Bash и MCP.
+- Documented the shared IDE and ADE navigation on GPUI Kit, integration with the core and debugger, and agent connections through ACP, Bash, and MCP.
 
-- Для анализа доступны инструкции, P-code, поиск функций, связи вызовов, имена и декомпиляция на Rust.
+- Analysis includes instructions, P-code, function discovery, call relationships, names, and Rust decompilation.
 
-- Можно загрузить ELF, PE, Mach-O или raw с указанной базой и читать карту памяти с нулевыми областями.
+- Load ELF, PE, Mach-O, or raw images at a specified base and read the memory map with zero-filled regions.
 
-- Загрузчики, адресные пространства и декодеры получили независимые Rust-интерфейсы.
+- Loaders, address spaces, and decoders have independent Rust interfaces.
 
-- Ядро хранит версии документа, отклоняет конфликтующие правки и поддерживает отмену и повтор изменений.
+- The core keeps document revisions, rejects conflicting edits, and supports undo and redo.
 
 ### Changed
 
-- **Open in Hex** открывает непустые файлы неизвестного формата в режиме файловых байтов. Сохранённые проекты, распознанные контейнеры и выбор среза сохраняют своё поведение.
+- **Open in Hex** opens nonempty files of unknown format as file bytes. Saved projects, recognized containers, and slice selection retain their behavior.
 
-- Оформление рабочего окна по образцу Zed использует тему Espresso (Blur), значки FantastIcons и встроенные шрифты IBM Plex Sans, MesloLGL Nerd Font Mono и IntoneMono Nerd Font. Инструкция обновлена под текущий интерфейс.
+- The workspace styling uses Espresso (Blur), FantastIcons, and bundled IBM Plex Sans, MesloLGL Nerd Font Mono, and IntoneMono Nerd Font. The guide reflects the current interface.
 
-- В заголовке окна доступны выбор папки и меню рабочего места, в строке состояния — режимы и кнопки панелей. Исходники и открытый образ используют одну полосу вкладок со стрелками. При её сужении активная вкладка остаётся видна целиком. Редактор открывается с **untitled**, команды сохранения доступны из меню вкладки исходника.
+- The window header offers folder selection and the workspace menu. The status bar includes modes and panel buttons. Source files and the open image share a tab strip with arrows, and the active tab stays fully visible as space narrows. The editor starts with **untitled**, with save commands in the source tab menu.
 
-- Поиск тредов и создание треда вынесены в заголовок широкого окна при открытой панели **Threads**. В узком окне они доступны в самой панели. Треды сгруппированы по рабочим каталогам, настройки сеанса и отключение доступны через **Thread options**.
+- Thread search and creation appear in the header on wide windows when **Threads** is open. In narrow windows, they are available in the panel. Threads group by working directory, with session settings and disconnect under **Thread options**.
 
-- У анализа адрес и выбор отчёта размещены над содержимым, экспорт и вложение — под ним. **Debug** показывает цель и команды сеанса в компактной панели, данные остановок и память можно прокручивать.
+- Analysis puts the address and report picker above the content and export and attach below it. **Debug** shows the target and commands in a compact panel, with scrollable stop data and memory.
 
-- Рабочая память использует исходный снимок и разреженный слой правок. Поставщики анализа читают байты открытой ревизии без полной рабочей копии файла.
+- Working memory uses an original snapshot and a sparse edit layer. Analysis providers read the open revision without a full working copy of the file.
 
-- Сохранение разметки согласуется между процессами. При изменении исходника или появлении более свежей сохранённой разметки приложение отклоняет конфликтующую запись.
+- Saving markup is coordinated across processes. When the original changes or newer saved markup is present, the application rejects the conflicting write.
 
-- Чтение данных и инструкций внутри декомпилятора использует карту проекта. Усечённая инструкция вызывает ошибку.
+- The decompiler reads data and instructions through the project map. A truncated instruction reports an error.
 
-- Для совместимости с GPUI Kit проект теперь использует Rust 1.101.0 и локальную версию процессорного модуля.
+- For GPUI Kit compatibility, the project now uses Rust 1.101.0 and a local version of the processor module.
+
+- On Windows, the built-in Bash console resolves the app-local GNU Bash runtime. The Windows bundle layout keeps Bash and its command-line tools alongside Revers so the console, scripts, and tasks can use the same runtime.
+
+- Public documentation is available in English, Russian, and Simplified Chinese, with a shared index for guides, contribution rules, and credits.
 
 ### Fixed
 
-- Импортированные клавиши редактора действуют в Source с учётом режима и фокуса. Поиск и переименование сохраняют собственный ввод, а обычные Backspace и Enter не меняют исходник в командном режиме Vim и Helix.
+- Imported editor keys work in Source according to focus and mode. Search and rename retain their own input, and plain Backspace and Enter leave the source unchanged in Vim and Helix command modes.
 
-- **Enter** открывает выбранный результат в **Go to File**. В **Go to Line or Column** неверный номер теперь показывает ошибку и оставляет диалог открытым.
+- **Enter** opens the selected result in **Go to File**. An invalid entry in **Go to Line or Column** now shows an error and keeps the dialog open.
 
-- Импортированные команды Zed перехода к началу или концу строки и выделения до этих границ учитывают параметры мягкого переноса и отступа.
+- Imported Zed move and selection commands for line beginnings and ends respect soft-wrap and indentation options.
 
-- Поле **Arguments (JSON array)** доступно в компактной панели **Run**. После **Cancel** в обзоре задачи проекта, открытом из **Source**, фокус возвращается в исходную вкладку, выделение сохраняется.
+- Imported previous-word deletion in **Source** keeps the preceding word intact at LF or CRLF boundaries and removes runs of two or more spaces separately. It removes one adjacent punctuation grapheme at a time and leaves a closing partner to the right intact. Nondefault deletion options remain unavailable.
 
-- **Stop** отменяет подтверждённый **Run** или **Debug**, пока ещё проверяются входные файлы. **Docker** проверяет штатный seccomp и может подтвердить удаление остановленного контейнера после потери ответа.
+- Imported shortcuts in **Files** open the selected file in a regular Source tab, expand or collapse the selected directory, or show the menu for the selected entry.
 
-- Строки отчёта анализа и списка срезов Universal Mach-O получают отдельные идентификаторы для дерева доступности.
+- **Arguments (JSON array)** is accessible in a compact **Run** panel. After **Cancel** in a project task review opened from **Source**, focus returns to the source tab and selection is preserved.
 
-- В узкой панели анализа доступны переходы по полному адресу вызова и его цели, сведения о строке и переход к исходнику.
+- **Stop** cancels an approved **Run** or **Debug** while inputs are still being checked. **Docker** checks for built-in seccomp and can confirm removal of a stopped container after a lost reply.
 
-- При возврате в редактор после Attach в ADE восстанавливаются выделение и фокус.
+- Analysis report rows and Universal Mach-O slice rows have separate accessibility IDs.
 
-- Во время выгрузки анализа окно остаётся открытым, пока запись не завершится.
+- In the narrow Analysis panel, the full call address and target address, line information, and source navigation remain available.
 
-- Короткие команды Thumb декодируются у края доступной области. Усечение обязательных байтов команды или исполняемого MIPS delay slot возвращает ошибку.
+- Returning to the editor after Attach in ADE restores selection and focus.
+
+- During analysis export, the window stays open until the write finishes.
+
+- Short Thumb instructions decode at the edge of the available range. Truncated required instruction bytes or an executable MIPS delay slot produce an error.

@@ -1,24 +1,24 @@
-name: Предложение
-description: Предложить изменение или новую возможность Revers.
+name: Feature request
+description: Suggest a change or feature for Revers.
 body:
   - type: textarea
     id: use_case
     attributes:
-      label: Ваш сценарий
-      description: Что вы пытаетесь сделать в Revers?
+      label: Your use case
+      description: What are you trying to do in Revers?
     validations:
       required: true
   - type: textarea
     id: proposal
     attributes:
-      label: Предлагаемое поведение
-      description: Как должно работать предлагаемое изменение?
+      label: Proposed behavior
+      description: How should the proposed change work?
     validations:
       required: true
   - type: textarea
     id: benefit
     attributes:
-      label: Ожидаемая польза
-      description: Чем изменение поможет в вашем сценарии?
+      label: Expected benefit
+      description: How would the change help in your use case?
     validations:
       required: true

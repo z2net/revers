@@ -1,44 +1,44 @@
-name: Ошибка
-description: Сообщить о дефекте Revers.
+name: Bug report
+description: Report a defect in Revers.
 body:
   - type: markdown
     attributes:
       value: |
-        Публичная форма. Для уязвимостей используйте [приватный отчёт](https://github.com/z2net/revers/security/advisories/new).
-        Перед отправкой удалите из примеров личные данные и ключи.
+        This form is public. For vulnerabilities, [submit a private report](https://github.com/z2net/revers/security/advisories/new).
+        Remove personal data and secrets from examples before submitting.
   - type: input
     id: version
     attributes:
-      label: Версия или коммит Revers
+      label: Revers version or commit
     validations:
       required: true
   - type: input
     id: environment
     attributes:
-      label: ОС и архитектура
-      description: Для ошибки интеграции укажите также название и версию внешней программы.
+      label: Operating system and architecture
+      description: For an integration issue, include the external tool and its version.
     validations:
       required: true
   - type: textarea
     id: steps
     attributes:
-      label: Шаги для воспроизведения
+      label: Steps to reproduce
     validations:
       required: true
   - type: textarea
     id: actual
     attributes:
-      label: Фактический результат
+      label: Actual result
     validations:
       required: true
   - type: textarea
     id: expected
     attributes:
-      label: Ожидаемый результат
+      label: Expected result
     validations:
       required: true
   - type: textarea
     id: context
     attributes:
-      label: Дополнительные материалы
-      description: При необходимости добавьте очищенный журнал, снимок экрана или общедоступный пример.
+      label: Additional context
+      description: Add a sanitized log, screenshot, or public example if relevant.

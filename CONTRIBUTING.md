@@ -1,20 +1,28 @@
-# Как внести вклад в Revers
+# Contributing to Revers
 
-Для дефекта выберите **Ошибка** при создании [issue](https://github.com/z2net/revers/issues/new/choose).
-Укажите ревизию Revers, ОС, шаги для воспроизведения и фактический результат. Для новой возможности
-выберите **Предложение** и опишите ваш сценарий. Сведения об уязвимости отправляйте конфиденциально
-по инструкции в [SECURITY.md](SECURITY.md).
+[Русский](docs/ru/CONTRIBUTING.md) · [简体中文](docs/zh/CONTRIBUTING.md)
 
-Для изменения кода создайте ветку в своём форке, подготовьте правку и откройте pull request.
-Инструкция по сборке находится в [README.md](README.md#сборка-и-запуск). В описании pull request
-укажите проблему, поведение после правки и что вы проверили. Свяжите pull request с issue, если он есть.
-Используйте минимальный пример, который можно публиковать, и очищайте логи от личных данных и ключей.
-Для примера импорта сочетаний составьте свой небольшой JSONC с нужной привязкой. Официальные карты
-Zed доступны пользователю через импорт в приложении. Если изменение зависит от стороннего инструмента,
-укажите его версию и выбранную [среду выполнения](docs/environments.md).
+Choose **Bug report** in [GitHub Issues](https://github.com/z2net/revers/issues/new/choose) to report a defect.
+Include the Revers revision, operating system, steps to reproduce, and what happened. Choose **Feature request**
+to propose a change and describe your use case. Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
 
-Перед отправкой убедитесь, что у вас есть право предоставить вклад на условиях
-[лицензии Revers](LICENSE). Если вы добавляете материал с самостоятельной лицензией, укажите его
-источник и сохраните применимые уведомления. Revers можно использовать вместе с Claude для своих
-проектов. Исходники Revers, охваченные лицензией, не передавайте в Claude для анализа, подготовки
-правок или обучения. Условия обучения и дообучения указаны в разделе 10 лицензии.
+## Pull requests
+
+Start an ordinary contribution on a topic branch from `dev/main` in your fork and open a pull request to
+`dev/main`. Maintainers with write access can use a topic branch in the repository. Open a promotion pull request
+from `dev/main` to `main` to bring integrated changes to the default branch. In the normal contribution flow,
+use pull requests for both bases and do not push directly or force-push to either base. The project requires
+human review and evidence of passing CI before merging. CI covers pushes to `dev/main` and `main` and pull
+requests targeting either branch. A changed workspace version is eligible for a GitHub Release only on
+`main` after CI passes for that revision.
+
+The [build instructions](README.md#build-and-run) are in the README. In your pull request, describe the issue,
+the new behavior, and what you verified. Link an existing issue when applicable. Use a small example you can
+share publicly and remove personal data and secrets from logs. For a keymap example, write a short JSONC file
+with the relevant binding. The official Zed keymaps are available through import in the application. If your
+change depends on an external tool, specify its version and the selected [execution environment](docs/environments.md).
+
+Before submitting, make sure you can contribute the work under the [Revers license](LICENSE). If you add
+separately licensed material, identify its source and preserve the applicable notices. You may use Revers with
+Claude for your own projects. Do not submit Revers source code covered by the license to Claude for analysis,
+edits, or training. See section 10 of the license for training and fine-tuning terms.

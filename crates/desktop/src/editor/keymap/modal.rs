@@ -4,7 +4,7 @@ use super::block::Block;
 use super::macros::MacroStep;
 use super::modal_actions::{Insert, ModalAction, Target};
 use super::modal_edit::{self as edit, EFFECT_ERROR, EFFECT_LIMIT, Edit, Result, head, normal_point, repeated_bytes};
-use super::motion::{first_nonblank, grapheme, move_row, row, whole_lines};
+use super::motion::{Motion, first_nonblank, grapheme, move_row, row, whole_lines};
 use super::state::{BufferKeymap, Change, EditorModeProfile, Mode, RepeatTarget, Waiting};
 
 impl BufferKeymap {
@@ -18,7 +18,7 @@ impl BufferKeymap {
         if self.mode == Mode::VimInsert && !matches!(action, Normal | NormalBefore | Clear) {
             return Ok(false);
         }
-        if !self.mode.is_helix() && matches!(action, HelixLine | HelixCollapse | HelixKeepNewest | HelixTrim
+        if !self.mode.is_helix() && matches!(action, HelixLine | HelixGotoLine | HelixCollapse | HelixKeepNewest | HelixTrim
             | HelixDuplicate { .. } | HelixSearch { .. } | HelixApply { .. } | HelixReplace | Paste { helix: true, .. }) {
             return Ok(false);
         }
@@ -186,6 +186,11 @@ impl BufferKeymap {
                 } else {
                     let count = self.count.take().unwrap_or(1);
                     Self::replay_macro(edit, None, count)?;
+                }
+            }
+            HelixGotoLine => {
+                if let Some(line) = self.count.take() {
+                    edit::motion_selection(self, edit, Motion::DocumentStart, Some(line));
                 }
             }
             HelixLine => {

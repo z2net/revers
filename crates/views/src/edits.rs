@@ -139,7 +139,7 @@ impl AnalysisPanel {
         self.write(draft.version, Change::Annotate(draft.at, self.edits.note(cx)), PatchEditor::Edits, window, cx);
     }
 
-    fn preview_patch(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn preview_patch(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         if !self.ready() {
             return;
         }

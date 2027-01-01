@@ -1,14 +1,16 @@
 use gpui_kit::component::command::{Command, CommandItem, CommandState};
-use gpui_kit::component::{ActiveTheme, Disableable, Sizable, WindowExt, h_flex};
+use gpui_kit::component::{ActiveTheme, Disableable, Sizable, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use super::{Bottom, Left, Mode, Right, Workspace, WorkspacePage};
+use super::keymap_actions::{MenuCommand, workbench};
 use crate::editor::{EditorCommand, LanguageServerCommand, ProjectSearchMode};
 
 #[derive(Clone, Copy)]
 pub(super) enum WorkbenchCommand {
     OpenFolder,
+    OpenPath,
     NewSource,
     OpenSource,
     OpenFiles,
@@ -173,7 +175,7 @@ impl Workspace {
 
     pub(super) fn command_enabled(&self, command: WorkbenchCommand, cx: &App) -> bool {
         match command {
-            OpenFolder | OpenSource | OpenFiles | OpenBinary => self.page_picker.is_none(),
+            OpenFolder | OpenPath | OpenSource | OpenFiles | OpenBinary => self.page_picker.is_none(),
             FindFile | FindProjectText => self.root.is_absolute() && self.page_picker.is_none(),
             EditSource(command) => self.layout().visible("Source", cx)
                 && self.sources.read(cx).editor_command_enabled(command),
@@ -203,6 +205,7 @@ impl Workspace {
         }
         match command {
             OpenFolder => self.files.update(cx, |files, cx| files.choose(cx)),
+            OpenPath => self.pick_files_or_folder(window, cx),
             FindFile | FindProjectText => {
                 let mode = if matches!(command, FindFile) { ProjectSearchMode::Files } else { ProjectSearchMode::Text };
                 let workspace = cx.weak_entity();
@@ -335,20 +338,28 @@ impl Workspace {
                 .flatten();
             CommandItem::new().label(entry.label).disabled(!enabled).child(move |_, cx| entry.row(shortcut.clone(), cx))
         }).collect();
-        window.open_dialog(cx, move |dialog, window, _| {
+        let id = window.open_dialog(cx, move |dialog, window, _| {
             let this = this.clone();
+            let menu = state.clone();
             let width = px(610.).min((window.viewport_size().width - px(24.)).max(px(0.)));
-            dialog.width(width).p_2().close_button(false).child(Command::new(&state).small()
-                .aria_label("Command palette").placeholder("Find a command").items(rows.iter().cloned())
-                .on_confirm(move |index, window, cx| {
-                    if let Some(entry) = COMMANDS.get(index.row) {
-                        window.close_dialog(cx);
-                        let _ = this.update(cx, |this, cx| {
-                            this.execute_in_scope(entry.command, comparison, window, cx);
-                        });
-                    }
-                }))
+            dialog.width(width).p_2().close_button(false).child(v_flex()
+                .key_context(workbench::command_menu_context("CommandPalette"))
+                .on_action(move |action: &MenuCommand, window, cx| workbench::command_menu(&menu, *action, window, cx))
+                .child(Command::new(&state).small()
+                    .aria_label("Command palette").placeholder("Find a command").items(rows.iter().cloned())
+                    .on_confirm(move |index, window, cx| {
+                        if let Some(entry) = COMMANDS.get(index.row) {
+                            window.close_dialog(cx);
+                            let _ = this.update(cx, |this, cx| {
+                                this.execute_in_scope(entry.command, comparison, window, cx);
+                            });
+                        }
+                    })))
         });
-        window.on_next_frame(move |window, cx| focus.update(cx, |state, cx| state.focus(window, cx)));
+        window.on_next_frame(move |window, cx| {
+            if window.active_dialog(cx) == Some(id) {
+                focus.update(cx, |state, cx| state.focus(window, cx));
+            }
+        });
     }
 }

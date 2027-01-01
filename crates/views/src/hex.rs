@@ -145,6 +145,14 @@ impl AnalysisPanel {
         self.hex.focus.focus(window, cx);
     }
 
+    pub(super) fn hex_grid_focused(&self, window: &Window) -> bool {
+        self.hex.focus.is_focused(window)
+    }
+
+    pub(super) fn hex_edit_open(&self) -> bool {
+        self.hex.commands.mode == Some(commands::Mode::Edit)
+    }
+
     pub(super) fn restore_hex_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(grid) = self.hex_grid() else { return };
         let at = match self.navigation.hex_target() {
@@ -335,7 +343,6 @@ impl Geometry {
 impl AnalysisPanel {
     pub(super) fn hex_view(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view = cx.entity();
-        let weak = view.downgrade();
         let family = cx.theme().mono_font_family.clone();
         let font_size = cx.theme().mono_font_size;
         let text = window.text_system();
@@ -353,15 +360,6 @@ impl AnalysisPanel {
         let table = v_flex().id("hex-grid").w(geometry.width).h_full().flex_shrink_0().min_h_0()
             .role(Role::Grid).aria_label("Image bytes").aria_column_count(HEX_ROW_BYTES)
             .aria_row_count(rows).test_support().track_focus(&self.hex.focus).tab_index(0).key_context("Hex")
-            .on_key_down(move |event, window, cx| {
-                if event.keystroke.modifiers.modified() {
-                    return;
-                }
-                let used = weak.update(cx, |panel, cx| panel.move_hex(&event.keystroke.key, window, cx)).unwrap_or(false);
-                if used {
-                    cx.stop_propagation();
-                }
-            })
             .font_family(family).text_size(font_size).line_height(geometry.line)
             .child(v_flex().flex_shrink_0().text_color(cx.theme().muted_foreground)
                 .border_b_1().border_color(cx.theme().border)

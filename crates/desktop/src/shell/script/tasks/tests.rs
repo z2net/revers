@@ -1,13 +1,18 @@
 use std::fs;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::WindowExt;
 use gpui_kit::test::{TestQueryExt, TestWindowExt};
-use gpui_kit::{Entity, TestAppContext, VisualTestContext, px, size};
+use gpui_kit::{Entity, KeyBindingContextPredicate, TestAppContext, VisualTestContext, px, size};
 use serde_json::{Value, json};
 
 use crate::workspace::tests::{click, frame, open, run_panel};
+use crate::keymaps::{
+    catalog::{ActionSpec, BindingCandidate, BindingIntent, BindingOrigin, SourceId},
+    install::{self, ApplyState, BindingDisposition},
+};
 use super::{ScriptOutput, Stage, TASK_FILE};
 
 fn wait(visual: &mut VisualTestContext, label: &str, mut check: impl FnMut(&mut VisualTestContext) -> bool) {
@@ -85,6 +90,30 @@ fn project_tasks_local_postlogic(cx: &mut TestAppContext) {
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     visual.simulate_resize(size(px(900.), px(480.)));
     frame(&mut visual);
+    visual.update(|window, cx| {
+        let candidate = |keys: &str, action: &str, context: &str, argument: Option<Value>, order| {
+            let origin = BindingOrigin { source: SourceId::UserKeymap, section: 0, order, span: 0..0 };
+            BindingCandidate {
+                origin: origin.clone(), keys: keys.into(), context: Some(Arc::from(context)),
+                predicate: Some(Arc::new(KeyBindingContextPredicate::parse(context).unwrap())),
+                use_key_equivalents: false, source_rank: Some(0),
+                intent: BindingIntent::Bind(ActionSpec { name: action.into(), argument, origin }),
+            }
+        };
+        let candidates = [
+            candidate("alt-f6", "task::Spawn", "Workspace", Some(json!({ "task_name": "Fixture arguments" })), 0),
+            candidate("alt-f7", "task::Rerun", "Workspace", Some(json!({ "reevaluate_context": true })), 1),
+            candidate("alt-f8", "revers_keymap::StopRun", "Workspace", None, 2),
+            candidate("alt-f9", "menu::Cancel", "ProjectTaskPicker", None, 3),
+            candidate("alt-f10", "menu::Confirm", "ProjectTaskPicker", None, 4),
+            candidate("alt-f11", "task::Rerun", "Workspace", None, 5),
+            candidate("alt-f12", "task::Rerun", "Workspace", Some(json!({ "reevaluate_context": false })), 6),
+        ];
+        let mut prepared = install::prepare(&candidates, true, cx).unwrap();
+        assert!(prepared.outcomes().iter().all(|outcome| matches!(outcome.outcome, BindingDisposition::Bound { .. })));
+        assert_eq!(install::apply(&mut prepared, window, cx, || Ok(())).unwrap(), ApplyState::Applied);
+    });
+    frame(&mut visual);
     select_command(&mut visual, "missing tasks", "run project task", "Run Project Task…");
     wait(&mut visual, "missing tasks", |visual| visual.update(|_, cx| matches!(
         &run.read(cx).project_tasks.stage, Stage::Message(message) if message.contains("has no .zed/tasks.json")
@@ -119,7 +148,12 @@ fn project_tasks_local_postlogic(cx: &mut TestAppContext) {
         "cwd": "working folder",
     });
     write_tasks(&path, &task, &stop);
-    open_task(&mut visual, &run, "initial review", "Fixture arguments");
+    visual.simulate_keystrokes("alt-f6");
+    wait(&mut visual, "imported named task review", |visual| visual.update(|_, cx| matches!(
+        &run.read(cx).project_tasks.stage, Stage::Review(review) if review.definition.label == "Fixture arguments"
+    )));
+    visual.simulate_keystrokes("alt-f10");
+    assert!(!run.read_with(cx, |run, _| run.running()), "Picker confirmation must not approve Run");
     click(&mut visual, "cancel-project-task");
     assert!(!run.read_with(cx, |run, _| run.running()));
     assert!(visual.update(|window, cx| {
@@ -148,9 +182,21 @@ fn project_tasks_local_postlogic(cx: &mut TestAppContext) {
     assert!(output.contains("ARG=<selected fixture text>"));
     assert!(!work.join("argv-was-evaluated").exists());
 
+    visual.simulate_keystrokes("alt-f11");
+    wait(&mut visual, "unchanged rerun review", |visual| visual.update(|_, cx| matches!(
+        &run.read(cx).project_tasks.stage, Stage::Review(review) if review.definition.label == "Fixture arguments"
+    )));
+    assert!(!run.read_with(cx, |run, _| run.running()));
+    click(&mut visual, "cancel-project-task");
+
     let updated = json!({"label": "Fixture arguments", "command": "printf 'fresh repeat'", "cwd": "working folder"});
     write_tasks(&path, &updated, &stop);
-    click(&mut visual, "repeat-project-task");
+    visual.simulate_keystrokes("alt-f12");
+    wait(&mut visual, "refused rerun after effective command changed", |visual| visual.update(|_, cx| matches!(
+        &run.read(cx).project_tasks.stage, Stage::Message(message) if message.contains("previous launch")
+    )));
+    assert!(!run.read_with(cx, |run, _| run.running()));
+    visual.simulate_keystrokes("alt-f7");
     wait(&mut visual, "updated repeat review", |visual| visual.update(|_, cx| matches!(
         &run.read(cx).project_tasks.stage, Stage::Review(review) if review.definition.command == "printf 'fresh repeat'"
     )));
@@ -165,7 +211,7 @@ fn project_tasks_local_postlogic(cx: &mut TestAppContext) {
     click(&mut visual, "confirm-project-task");
     wait(&mut visual, "owned child startup and visible Stop", |visual| work.join("child-started").is_file()
         && visual.update(|window, _| window.try_find("stop-script").is_some_and(|button| button.visible())));
-    click(&mut visual, "stop-script");
+    visual.simulate_keystrokes("alt-f8");
     wait(&mut visual, "owned tree stop", |visual| visual.update(|_, cx| {
         let run = run.read(cx);
         !run.running() && run.status.starts_with("Stopped")
@@ -176,5 +222,8 @@ fn project_tasks_local_postlogic(cx: &mut TestAppContext) {
     wait(&mut visual, "task catalogue after Stop", |visual| visual.update(|window, _| {
         window.try_find_by_label("Project tasks").is_some_and(|field| field.visible() && field.focused() == Some(true))
     }));
-    click(&mut visual, "cancel-project-task");
+    visual.simulate_keystrokes("alt-f9");
+    wait(&mut visual, "imported picker cancel", |visual| visual.update(|_, cx| matches!(
+        &run.read(cx).project_tasks.stage, Stage::Idle
+    )));
 }

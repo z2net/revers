@@ -3,6 +3,7 @@ use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::VecDeque;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
@@ -20,6 +21,7 @@ pub struct TerminalOffer {
     pub args: Vec<String>,
     pub env: Vec<(String, String)>,
     pub output_limit: usize,
+    inherited_path: Option<OsString>,
 }
 
 #[derive(Deserialize)]
@@ -41,10 +43,10 @@ struct EnvVariable {
 }
 
 impl TerminalOffer {
-    pub fn from_request(params: Value, bash: &Path, root: &Path, max_output: usize) -> Result<Self> {
+    pub fn from_request(params: Value, bash: &revers_bash::Bash, root: &Path, max_output: usize) -> Result<Self> {
         let params: CreateParams = serde_json::from_value(params)?;
         let command = Path::new(&params.command);
-        ensure!(matches!(params.command.as_str(), "bash" | "bash.exe") || command == bash,
+        ensure!(matches!(params.command.as_str(), "bash" | "bash.exe") || command == bash.path.as_path(),
             "Terminal accepts only the configured GNU Bash with -c");
         let mut args = params.args.into_iter();
         ensure!(args.next().as_deref() == Some("-c"), "Terminal requires Bash -c SCRIPT");
@@ -65,7 +67,13 @@ impl TerminalOffer {
         }).collect::<Result<Vec<_>>>()?;
         let output_limit = params.output_byte_limit.unwrap_or(max_output);
         ensure!(output_limit <= max_output, "Requested terminal output exceeds this session's {max_output} byte budget");
-        Ok(Self { bash: bash.to_path_buf(), cwd, script, args: args.collect(), env, output_limit })
+        let inherited_path = if env.iter().any(|(name, _)| revers_bash::is_path_variable(name)) {
+            None
+        } else {
+            let inherited = std::env::var_os("PATH");
+            bash.bundled_child_path(inherited.as_deref())?.or(inherited)
+        };
+        Ok(Self { bash: bash.path.clone(), cwd, script, args: args.collect(), env, output_limit, inherited_path })
     }
 
     fn command(&self, root: &Path) -> Result<Command> {
@@ -74,10 +82,13 @@ impl TerminalOffer {
         let mut command = Command::new(&self.bash);
         command.args(["--noprofile", "--norc", "-c"]).arg(&self.script).args(&self.args)
             .current_dir(cwd).env_clear().stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        for key in ["PATH", "HOME", "USERPROFILE", "SystemRoot", "SystemDrive", "TEMP", "TMP", "LANG", "LC_ALL"] {
+        for key in ["HOME", "USERPROFILE", "SystemRoot", "SystemDrive", "TEMP", "TMP", "LANG", "LC_ALL"] {
             if let Some(value) = std::env::var_os(key) {
                 command.env(key, value);
             }
+        }
+        if let Some(path) = &self.inherited_path {
+            command.env("PATH", path);
         }
         command.envs(self.env.iter().map(|(key, value)| (key, value)));
         Ok(command)

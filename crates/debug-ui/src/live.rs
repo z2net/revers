@@ -115,6 +115,21 @@ impl Drop for LiveMemory {
 }
 
 impl DebugPanel {
+    pub fn show_live_memory_from_keyboard(&mut self, cx: &mut Context<Self>) {
+        if self.current_live_stop().is_ok() && !self.live.expanded {
+            self.live.expanded = true;
+            cx.notify();
+        }
+    }
+
+    pub fn refine_live_memory_from_keyboard(&mut self, cx: &mut Context<Self>) {
+        if self.live.expanded && self.live.job.is_none() && self.current_live_stop().is_ok_and(|stop| {
+            self.live.results.as_ref().is_some_and(|results| stop.can_refine(results.set.stop))
+        }) {
+            self.refine_live(cx);
+        }
+    }
+
     fn current_live_stop(&self) -> anyhow::Result<LiveStop> {
         ensure!(self.historical.is_none(), "Select the live stop to read memory");
         ensure!(self.connection.is_some(), "Launch your program to read its memory");

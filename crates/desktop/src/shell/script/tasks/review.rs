@@ -6,8 +6,9 @@ use gpui_kit::component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use super::{Request, Stage};
+use super::{Request, Stage, TaskSelection};
 use super::super::{ScriptOutput, launch_form::render_summary};
+use crate::workspace::keymap_actions::{MenuCommand, workbench};
 
 impl ScriptOutput {
     pub(in crate::shell) fn render_project_tasks(&self, cx: &Context<Self>) -> Option<AnyElement> {
@@ -17,7 +18,7 @@ impl ScriptOutput {
         let back = Button::new("project-task-list").small().ghost().label("Task List")
             .on_click(cx.listener(|this, _, window, cx| {
                 if let Some(read_context) = this.project_tasks.read_context.clone() {
-                    this.open_project_tasks(false, read_context, window, cx);
+                    this.open_project_tasks(TaskSelection::Catalog, read_context, window, cx);
                 }
             }));
         let controls = h_flex().flex_shrink_0().flex_wrap().gap_2().pt_2().border_t_1().border_color(cx.theme().border)
@@ -38,12 +39,24 @@ impl ScriptOutput {
                                 .text_xs().text_color(cx.theme().muted_foreground).child(error.clone())))
                     })
                 });
-                let content = v_flex().gap_2().child(Label::new(revers_views::display_path(&catalog.root.join(super::TASK_FILE))))
+                let menu = command.clone();
+                let content = v_flex().gap_2().key_context(workbench::command_menu_context("ProjectTaskPicker"))
+                    .on_action(cx.listener(move |this, action: &MenuCommand, window, cx| {
+                        if this.project_tasks.revision != revision { return }
+                        if *action == MenuCommand::Cancel && menu.read(cx).focus_handle(cx).contains_focused(window, cx)
+                            && !workbench::input_is_composing(window, cx)
+                        {
+                            this.dismiss_project_task(window, cx);
+                        } else {
+                            workbench::command_menu(&menu, *action, window, cx);
+                        }
+                    }))
+                    .child(Label::new(revers_views::display_path(&catalog.root.join(super::TASK_FILE))))
                     .child(Command::new(command).small().aria_label("Project tasks").placeholder("Find a project task")
                         .items(entries).on_confirm(move |index, window, cx| {
                             let _ = entity.update(cx, |this, cx| {
                                 if this.project_tasks.revision == revision {
-                                    this.review_project_task(index.row, window, cx);
+                                    this.review_project_task(index.row, None, window, cx);
                                 }
                             });
                         }));

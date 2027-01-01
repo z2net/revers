@@ -30,7 +30,7 @@ use crate::editor::{FileAction, Files, SourceAction, Sources};
 use crate::layout::Layout;
 use crate::settings::{EnvironmentChoice, EnvironmentDestination, EnvironmentMode, LoadedSettings, SettingsStatus,
     StartupView, WorkspaceSettings};
-use crate::shell::{BashPanel, ReadTaskContext, ScriptOutput, SourceContext, TaskContext};
+use crate::shell::{BashPanel, ReadTaskContext, ScriptOutput, SourceContext, TaskContext, TaskSelection};
 use git::{GitAction, GitPanel};
 use pages::{PAGES_PANEL, PageHost, ReturnPoint, WorkspacePage};
 
@@ -87,7 +87,7 @@ impl Workspace {
     pub fn with_settings(root: PathBuf, loaded: LoadedSettings, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let files = cx.new(|cx| Files::new(root.clone(), cx));
         let sources = cx.new(|cx| Sources::new(root.clone(), window, cx));
-        let git = cx.new(|_| GitPanel::new(root.clone()));
+        let git = cx.new(|cx| GitPanel::new(root.clone(), cx));
         let settings = cx.new(|_| WorkspaceSettings::new(loaded));
         let startup_welcome = settings.read(cx).startup_view() == StartupView::Welcome;
         Self::apply_source_settings(&sources, &settings, window, cx);
@@ -414,9 +414,15 @@ impl Workspace {
         self.pristine_startup = false;
         self.layout().show(git::PANEL, window, cx);
         self.git.update(cx, GitPanel::ensure_loaded);
+        self.git.read(cx).focus_handle(cx).focus(window, cx);
     }
 
     fn show_project_tasks(&mut self, repeat: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let selection = if repeat { TaskSelection::Repeat } else { TaskSelection::Catalog };
+        self.show_project_task_selection(selection, window, cx);
+    }
+
+    fn show_project_task_selection(&mut self, selection: TaskSelection, window: &mut Window, cx: &mut Context<Self>) {
         self.dismiss_page(window, cx);
         self.pristine_startup = false;
         let source_focus = self.sources.read(cx).focus_handle(cx);
@@ -442,7 +448,7 @@ impl Workspace {
         });
         self.script.update(cx, |script, cx| {
             script.set_project_task_focus(origin, run_focus);
-            script.open_project_tasks(repeat, read_context, window, cx);
+            script.open_project_tasks(selection, read_context, window, cx);
         });
     }
 

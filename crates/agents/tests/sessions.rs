@@ -5,15 +5,19 @@ use std::time::Duration;
 const FIXTURE: &str = include_str!("fixtures/acp.bash");
 
 fn profile(root: &Path, name: &str, bash_access: bool, foreign: &str) -> Profile {
-    let executable = revers_bash::resolve().expect("F6/F7/F9 fixture needs the workspace's GNU Bash");
+    let bash = revers_bash::resolve_with(None).expect("F6/F7/F9 fixture needs the workspace's GNU Bash");
+    let mut env = std::collections::BTreeMap::from([("BASH_ENV".into(), "".into()), ("ENV".into(), "".into())]);
+    if let Some(path) = bash.bundled_child_path(None).expect("Build the fixture's packaged GNU PATH") {
+        env.insert("PATH".into(), path.into_string().expect("The fixture's packaged PATH must be Unicode"));
+    }
     let log = root.join(format!("{name}.log"));
-    // The fixture uses a path relative to the process cwd so Git Bash and Unix Bash can both open it.
+    // Both packaged and Unix Bash can open the fixture's log relative to its process working directory.
     Profile {
         name: name.into(),
-        executable,
+        executable: bash.path,
         args: vec!["--noprofile".into(), "--norc".into(), "-c".into(), FIXTURE.into(), name.into(),
             log.file_name().unwrap().to_string_lossy().into_owned(), foreign.into()],
-        env: [("BASH_ENV".into(), "".into()), ("ENV".into(), "".into())].into(),
+        env,
         terminal: bash_access,
         limits: Limits::default(),
     }

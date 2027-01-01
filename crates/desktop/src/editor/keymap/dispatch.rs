@@ -1,8 +1,10 @@
+use gpui_kit::component::input::RopeExt;
 use gpui_kit::*;
 
-use super::actions::{EditorBinding, Operation};
+use super::actions::{EditorBinding, Native, Operation};
 use super::modal_actions::ModalAction;
 use super::modal_edit::Edit;
+use super::motion::LineBoundary;
 use super::state::{EditorSurface, Mode};
 use crate::editor::Sources;
 
@@ -44,6 +46,10 @@ impl Sources {
                 if !comparison { self.tabs[self.active].keymap.last_kill_at = None }
                 self.editor_command(command, comparison, window, cx);
             }
+            Operation::Native(native) if comparison && native.is_navigation() => {
+                let focus = editor.focus_handle(cx);
+                self.dispatch_native_editor_action(&focus, native.action(), window, cx);
+            }
             Operation::Native(native) if !comparison => {
                 let focus = editor.focus_handle(cx);
                 let code = code.clone();
@@ -62,20 +68,58 @@ impl Sources {
                 }
                 cx.notify();
             }
-            Operation::LineBoundary { boundary, extend, soft_wraps } if !comparison => {
+            Operation::LineBoundary { boundary, extend, soft_wraps } => {
                 let code = code.clone();
-                let state = &mut self.tabs[self.active].keymap;
-                state.last_kill_at = None;
+                let mark = if comparison {
+                    None
+                } else {
+                    let state = &mut self.tabs[self.active].keymap;
+                    state.last_kill_at = None;
+                    (state.mode == Mode::Emacs).then_some(state.emacs_mark).flatten()
+                };
                 code.update(cx, |editor, cx| {
                     let selections = editor.selections().into_iter().enumerate().map(|(index, (range, reversed))| {
                         let (point, anchor) = if reversed { (range.start, range.end) } else { (range.end, range.start) };
                         let target = boundary.target(editor, point, soft_wraps);
-                        let mark = (index == 0 && state.mode == Mode::Emacs).then_some(state.emacs_mark).flatten();
-                        let anchor = mark.or_else(|| extend.then_some(anchor)).unwrap_or(target);
+                        let anchor = (index == 0).then_some(mark).flatten()
+                            .or_else(|| extend.then_some(anchor)).unwrap_or(target);
                         (anchor.min(target)..anchor.max(target), target < anchor)
                     }).collect();
                     editor.set_selections(selections, cx);
                 });
+            }
+            Operation::DeleteLineBoundary(boundary) if !comparison && editor.is_editable() => {
+                let focus = editor.focus_handle(cx);
+                let code = code.clone();
+                let beginning = matches!(boundary, LineBoundary::Start { .. });
+                self.tabs[self.active].keymap.last_kill_at = None;
+                code.update(cx, |editor, cx| {
+                    let selections = editor.selections().into_iter().map(|(range, _)| {
+                        let (point, anchor) = if beginning { (range.start, range.end) } else { (range.end, range.start) };
+                        let target = boundary.target(editor, point, false);
+                        (anchor.min(target)..anchor.max(target), target < anchor)
+                    }).collect();
+                    editor.set_selections(selections, cx);
+                });
+                let native = if beginning { Native::Backspace } else { Native::Delete };
+                self.dispatch_native_editor_action(&focus, native.action(), window, cx);
+                cx.stop_propagation();
+            }
+            Operation::DeletePreviousWord if !comparison && editor.is_editable() => {
+                let code = code.clone();
+                self.tabs[self.active].keymap.last_kill_at = None;
+                code.update(cx, |editor, cx| super::word_delete::delete_previous_word(editor, window, cx));
+                cx.stop_propagation();
+            }
+            Operation::ToggleComments { advance_downwards, ignore_indent, comment_empty_lines }
+                if !comparison && editor.is_editable() =>
+            {
+                let code = code.clone();
+                self.tabs[self.active].keymap.last_kill_at = None;
+                code.update(cx, |editor, cx| {
+                    super::comments::toggle(editor, advance_downwards, ignore_indent, comment_empty_lines, window, cx);
+                });
+                cx.stop_propagation();
             }
             Operation::Emacs(action) if !comparison && editor.is_editable() => {
                 let code = code.clone();
@@ -93,25 +137,102 @@ impl Sources {
                     }
                 }
             }
-            Operation::SplitSelection if !comparison => {
+            Operation::Fold(level) if editor.is_code_editor() => {
                 let code = code.clone();
-                code.update(cx, |editor, cx| {
-                    use super::motion::{grapheme, line_content, row};
-                    let text = editor.text();
-                    let mut result = Vec::new();
-                    for (range, reversed) in editor.selections() {
-                        let first = row(text, range.start);
-                        let last = row(text, if range.is_empty() { range.end } else { grapheme(text, range.end, false) });
-                        let rows = first..=last;
-                        let active_row = if reversed { first } else { last };
-                        for row in std::iter::once(active_row).chain(rows.filter(|row| *row != active_row)) {
-                            let line = line_content(text, row);
-                            let start = range.start.max(line.start).min(line.end);
-                            let end = range.end.min(line.end).max(start);
-                            result.push((start..end, reversed));
+                code.update(cx, |editor, cx| match level {
+                    Some(level) => {
+                        let text = editor.text();
+                        let protected = editor.selections().into_iter()
+                            .map(|(range, _)| super::motion::row(text, range.start)..=super::motion::row(text, range.end))
+                            .collect::<Vec<_>>();
+                        let mut ends = Vec::new();
+                        let mut targets = Vec::new();
+                        for fold in editor.fold_candidates() {
+                            while ends.last().is_some_and(|&end| end < fold.end_line) {
+                                ends.pop();
+                            }
+                            if ends.len() + 1 == level as usize
+                                && !protected.iter().any(|rows| *rows.end() > fold.start_line && *rows.start() <= fold.end_line)
+                                && !editor.display_map().is_folded_at(fold.start_line)
+                            {
+                                targets.push(fold.start_line);
+                            }
+                            ends.push(fold.end_line);
+                        }
+                        for start in targets {
+                            editor.set_folded(start, true, cx);
                         }
                     }
+                    None => editor.fold_all(cx),
+                });
+            }
+            Operation::UnfoldAll if editor.is_code_editor() => {
+                let code = code.clone();
+                code.update(cx, |editor, cx| editor.unfold_all(cx));
+            }
+            Operation::SplitSelection { keep_selections } => {
+                let code = code.clone();
+                code.update(cx, |editor, cx| {
+                    use super::motion::{line_content, row};
+                    let text = editor.text();
+                    let mut result = Vec::new();
+                    let mut folds = Vec::new();
+                    for (range, _) in editor.selections() {
+                        let first = row(text, range.start);
+                        let last = row(text, range.end);
+                        folds.extend(editor.display_map().folded_ranges().iter().filter_map(|fold| {
+                            (first < fold.end_line && fold.start_line < last).then_some(fold.start_line)
+                        }));
+                        for row in first..last {
+                            let line = line_content(text, row);
+                            let start = if keep_selections { range.start.max(line.start).min(line.end) } else { line.end };
+                            result.push((start..line.end, false));
+                        }
+                        let last_start = line_content(text, last).start;
+                        if first == last || range.end > last_start {
+                            let start = if keep_selections { range.start.max(last_start) } else { range.end };
+                            result.push((start..range.end, false));
+                        }
+                    }
+                    for start in folds {
+                        editor.set_folded(start, false, cx);
+                    }
                     editor.set_selections(result, cx);
+                });
+            }
+            Operation::ToggleSoftWrap if !comparison => {
+                let code = code.clone();
+                let baseline = self.preferences.soft_wrap;
+                let local = &mut self.tabs[self.active].wrap_override;
+                *local = if local.is_some() { None } else { Some(!baseline) };
+                code.update(cx, |editor, cx| editor.set_soft_wrap(local.unwrap_or(baseline), window, cx));
+            }
+            Operation::NewlineAdjacent { above } if !comparison && editor.is_editable() => {
+                let code = code.clone();
+                self.tabs[self.active].keymap.last_kill_at = None;
+                code.update(cx, |editor, cx| {
+                    use super::motion::{first_nonblank, line_content, row};
+                    let text = editor.text();
+                    let mut rows = editor.selections().into_iter()
+                        .map(|(range, reversed)| row(text, if reversed { range.start } else { range.end }))
+                        .collect::<Vec<_>>();
+                    rows.sort_unstable();
+                    let mut changes = Vec::<(std::ops::Range<usize>, String)>::new();
+                    let mut selections = Vec::with_capacity(rows.len());
+                    let mut inserted = 0;
+                    for row in rows {
+                        let line = line_content(text, row);
+                        let indent = text.slice(line.start..first_nonblank(text, row)).to_string();
+                        let at = if above { line.start } else { line.end };
+                        let line_break = if text.char_at(line.end) == Some('\r') { "\r\n" } else { "\n" };
+                        let caret = at + inserted + indent.len() + if above { 0 } else { line_break.len() };
+                        let added = if above { indent + line_break } else { line_break.to_owned() + &indent };
+                        inserted += added.len();
+                        changes.push((at..at, added));
+                        selections.push((caret..caret, false));
+                    }
+                    editor.replace_ranges(changes, window, cx);
+                    editor.set_selections(selections, cx);
                 });
             }
             Operation::Modal(action) if !comparison && editor.is_editable() => {

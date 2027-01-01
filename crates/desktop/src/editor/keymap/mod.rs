@@ -1,6 +1,7 @@
 mod actions;
 mod block;
 mod command_input;
+mod comments;
 mod dispatch;
 mod emacs;
 mod macros;
@@ -11,6 +12,7 @@ mod motion;
 mod native_guard;
 mod objects;
 mod state;
+mod word_delete;
 
 pub(crate) use actions::{EditorBinding, editor_command_action, resolve_editor_action};
 pub(super) use command_input::guard_platform_input;

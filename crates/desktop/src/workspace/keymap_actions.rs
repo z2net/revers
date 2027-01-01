@@ -10,6 +10,18 @@ use crate::editor::{EditorCommand, LanguageServerCommand};
 
 use super::{Workspace, palette::WorkbenchCommand};
 
+pub(crate) mod agent;
+mod analysis;
+pub(crate) mod debug;
+pub(super) mod git;
+mod lsp;
+mod menus;
+mod run;
+mod sequence;
+pub(crate) mod terminal;
+mod unavailable;
+pub(crate) mod workbench;
+pub(crate) use menus::{MenuCommand, PickerQueryEdit, SearchCommand};
 #[cfg(test)]
 mod tests;
 
@@ -59,6 +71,9 @@ pub(crate) fn default_bindings(profile: bool, cx: &App) -> Vec<KeyBinding> {
     if cfg!(target_os = "windows") {
         defaults.push(binding("secondary-,", Box::new(ShowSettings), WORKBENCH, true));
     }
+    if !profile {
+        defaults.extend(crate::keymaps::install::hex_bindings());
+    }
     defaults
 }
 
@@ -68,6 +83,7 @@ pub(crate) enum BindingReason {
     Unsupported(&'static str),
     InvalidArgument(&'static str),
     UnrepresentableContext(Arc<str>),
+    UnreachableContext(Arc<str>),
     ProtectedContext(&'static str),
     InvalidKeystroke(String),
 }
@@ -80,6 +96,7 @@ impl fmt::Display for BindingReason {
                 out.write_str(reason)
             }
             Self::UnrepresentableContext(context) => write!(out, "Unsupported context: {context}"),
+            Self::UnreachableContext(context) => write!(out, "Context cannot activate in Revers: {context}"),
             Self::InvalidKeystroke(keys) => write!(out, "Invalid keystroke: {keys}"),
         }
     }
@@ -92,8 +109,76 @@ pub(crate) enum BindingScope {
     Workbench,
     WorkbenchOrTerminal,
     Source,
+    SourceBuffer,
+    SourceSearch,
+    ProjectFiles,
+    ProjectSearch,
+    Picker,
+    PickerQuery,
+    FileFinder,
+    Settings,
+    KeymapSettings,
     Git,
+    Debug,
+    Run,
+    BashPanel,
     Terminal,
+    Agent,
+    AgentCompose,
+    AgentThreads,
+    Analysis,
+    AnalysisOrHexGrid,
+    AnalysisAddress,
+    AnalysisFilter,
+    Changes,
+    Hex,
+    HexCommand,
+    HexSearch,
+    HexFindField,
+    HexOffset,
+    HexEdit,
+    Menu(MenuCommand),
+    Search(SearchCommand),
+}
+
+impl BindingScope {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Workbench => "Workbench",
+            Self::WorkbenchOrTerminal => "Workbench or Terminal",
+            Self::Source => "Source editor",
+            Self::SourceBuffer => "Editable Source",
+            Self::SourceSearch => "Source search",
+            Self::ProjectFiles => "Files",
+            Self::ProjectSearch => "Project search",
+            Self::Picker => "Picker",
+            Self::PickerQuery => "File picker query",
+            Self::FileFinder => "File Finder",
+            Self::Settings => "Settings or Extensions",
+            Self::KeymapSettings => "Keyboard Shortcuts",
+            Self::Git => "Git Changes",
+            Self::Debug => "Debug",
+            Self::Run => "Run",
+            Self::BashPanel => "Bash panel",
+            Self::Terminal => "Terminal",
+            Self::Agent => "Agent",
+            Self::AgentCompose => "Agent composer",
+            Self::AgentThreads => "Agent threads",
+            Self::Analysis => "Analysis",
+            Self::AnalysisOrHexGrid => "Analysis or Hex grid",
+            Self::AnalysisAddress => "Analysis address",
+            Self::AnalysisFilter => "Analysis filter",
+            Self::Changes => "Binary Changes",
+            Self::Hex => "Hex grid",
+            Self::HexCommand => "Hex grid or field",
+            Self::HexSearch => "Hex grid or Find",
+            Self::HexFindField => "Hex Find field",
+            Self::HexOffset => "Hex offset field",
+            Self::HexEdit => "Hex edit field",
+            Self::Menu(_) => "Local menu",
+            Self::Search(_) => "Local search",
+        }
+    }
 }
 
 pub(crate) struct WorkbenchBinding {
@@ -102,56 +187,18 @@ pub(crate) struct WorkbenchBinding {
     pub(crate) confirmation: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Action)]
-#[action(namespace = revers_keymap, no_json)]
-struct SourceSequence(Vec<SourceSequenceStep>);
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum SourceSequenceStep {
-    SelectAll,
-    Copy,
-    Undo,
-    Redo,
-    ToggleComments,
+pub(crate) fn task_unbind_targets(name: &str) -> Option<[&'static str; 2]> {
+    run::unbind_actions(name).map(|actions| actions.map(|binding| binding.action.name()))
 }
 
-impl SourceSequenceStep {
-    fn command(self) -> EditorCommand {
-        match self {
-            Self::SelectAll => EditorCommand::SelectAll,
-            Self::Copy => EditorCommand::Copy,
-            Self::Undo => EditorCommand::Undo,
-            Self::Redo => EditorCommand::Redo,
-            Self::ToggleComments => EditorCommand::ToggleComments,
-        }
-    }
-
-    fn parse(name: &str) -> Option<Self> {
-        Some(match name {
-            "editor::SelectAll" => Self::SelectAll,
-            "editor::Copy" => Self::Copy,
-            "editor::Undo" => Self::Undo,
-            "editor::Redo" => Self::Redo,
-            "editor::ToggleComments" => Self::ToggleComments,
-            _ => return None,
-        })
-    }
+pub(crate) fn resolve_picker_query_edit(
+    name: &str, argument: Option<&Value>,
+) -> Option<Result<WorkbenchBinding, BindingReason>> {
+    menus::resolve_picker_query_edit(name, argument)
 }
 
-fn dispatch_sequence(sequence: &SourceSequence, window: &mut Window, cx: &mut App) {
-    let Some(focus) = window.focused(cx) else { return };
-    if window.active_dialog(cx).is_some() || !window.context_stack().iter().any(|context| context.contains("SourceBuffer")) {
-        return;
-    }
-    for step in &sequence.0 {
-        if window.focused(cx).as_ref() != Some(&focus) || window.active_dialog(cx).is_some() {
-            break;
-        }
-        if let Some(action) = crate::editor::keymap::editor_command_action(step.command()) {
-            focus.dispatch_action(action.as_ref(), window, cx);
-        }
-    }
-    cx.stop_propagation();
+pub(crate) fn asset_unavailable_reason(name: &str) -> Option<&'static str> {
+    unavailable::asset_action(name)
 }
 
 macro_rules! routes {
@@ -173,11 +220,12 @@ macro_rules! routes {
         }
 
         pub(super) fn routes<T: InteractiveElement>(root: T, cx: &Context<Workspace>) -> T {
-            root.on_action(cx.listener(|workspace, sequence: &SourceSequence, window, cx| {
+            analysis::routes(run::routes(debug::routes(root, cx), cx), cx)
+                .on_action(cx.listener(|workspace, sequence: &sequence::SourceSequence, window, cx| {
                     if workspace.sources.read(cx).focused_editor_is_composing(window, cx) {
                         cx.propagate();
                     } else {
-                        dispatch_sequence(sequence, window, cx);
+                        sequence.dispatch(window, cx);
                     }
                 }))
                 .on_action(cx.listener(|workspace, _: &crate::editor::RecentTabsAction, window, cx| {
@@ -196,6 +244,7 @@ macro_rules! routes {
 routes!(
     OpenFolder => OpenFolder,
     OpenFiles => OpenFiles,
+    OpenPath => OpenPath,
     OpenBinary => OpenBinary,
     FindFile => FindFile,
     FindProjectText => FindProjectText,
@@ -259,6 +308,9 @@ pub(super) fn command_action(command: WorkbenchCommand) -> Option<Box<dyn Action
         WorkbenchCommand::Close => Some(Box::new(super::CloseWorkspace)),
         WorkbenchCommand::RecentTabs(select_last) => Some(crate::editor::recent_tabs_action(select_last)),
         WorkbenchCommand::EditSource(command) => crate::editor::keymap::editor_command_action(command),
+        WorkbenchCommand::DebugControl(revers_debug_ui::DebugKeyCommand::Start) => Some(debug::review_launch_action()),
+        WorkbenchCommand::RunScript => Some(run::review_script_action()),
+        WorkbenchCommand::StopRun => Some(run::stop_action()),
         _ => routed_action(command),
     }
 }
@@ -275,15 +327,11 @@ pub(super) fn shortcut(command: WorkbenchCommand, focus: Option<&FocusHandle>, w
 pub(crate) fn resolve(name: &str, argument: Option<&Value>) -> Result<WorkbenchBinding, BindingReason> {
     use WorkbenchCommand::*;
 
-    if name == "action::Sequence" {
-        let steps = argument.and_then(Value::as_array).filter(|steps| !steps.is_empty())
-            .ok_or(BindingReason::InvalidArgument("Sequence requires a nonempty array of actions"))?;
-        let steps = steps.iter().map(|step| step.as_str().and_then(SourceSequenceStep::parse)
-            .filter(|step| crate::editor::keymap::editor_command_action(step.command()).is_some())
-            .ok_or(BindingReason::Unsupported("Every sequence step must be a supported synchronous source edit")))
-            .collect::<Result<Vec<_>, _>>()?;
-        return Ok(WorkbenchBinding { action: Box::new(SourceSequence(steps)),
-            scope: BindingScope::Source, confirmation: false });
+    if sequence::is_sequence(name) {
+        return sequence::resolve(argument);
+    }
+    if let Some(binding) = menus::resolve_menu(name, argument).or_else(|| menus::resolve_search(name, argument)) {
+        return binding;
     }
 
     if matches!(name, "tab_switcher::Toggle" | "revers_keymap::RecentTabsAction" | "revers_keymap::RecentTabsLastAction") {
@@ -298,36 +346,30 @@ pub(crate) fn resolve(name: &str, argument: Option<&Value>) -> Result<WorkbenchB
         let action = crate::editor::recent_tabs_action(select_last);
         return Ok(WorkbenchBinding { action, scope: BindingScope::Source, confirmation: false });
     }
-
-    let terminal: Option<Box<dyn Action>> = match name {
-        "terminal::Copy" => Some(Box::new(boltz_terminal::Copy)),
-        "terminal::Paste" => Some(Box::new(boltz_terminal::Paste)),
-        "terminal::Clear" => Some(Box::new(boltz_terminal::Clear)),
-        "terminal::SelectAll" => Some(Box::new(boltz_terminal::SelectAll)),
-        "terminal::ScrollLineUp" => Some(Box::new(boltz_terminal::ScrollLineUp)),
-        "terminal::ScrollLineDown" => Some(Box::new(boltz_terminal::ScrollLineDown)),
-        "terminal::ScrollPageUp" => Some(Box::new(boltz_terminal::ScrollPageUp)),
-        "terminal::ScrollPageDown" => Some(Box::new(boltz_terminal::ScrollPageDown)),
-        "terminal::ScrollToTop" => Some(Box::new(boltz_terminal::ScrollToTop)),
-        "terminal::ScrollToBottom" => Some(Box::new(boltz_terminal::ScrollToBottom)),
-        "terminal::ScrollToPreviousCommand" => Some(Box::new(boltz_terminal::ScrollToPreviousCommand)),
-        "terminal::ScrollToNextCommand" => Some(Box::new(boltz_terminal::ScrollToNextCommand)),
-        "terminal::ToggleViMode" => Some(Box::new(boltz_terminal::ToggleViMode)),
-        _ => None,
-    };
-    if let Some(action) = terminal {
-        if argument.is_some() {
-            return Err(BindingReason::InvalidArgument("The terminal action does not support these arguments"));
-        }
-        return Ok(WorkbenchBinding { action, scope: BindingScope::Terminal, confirmation: false });
+    if let Some(binding) = workbench::resolve(name, argument) {
+        return binding;
+    }
+    if let Some(binding) = lsp::resolve(name, argument) {
+        return binding;
+    }
+    if let Some(binding) = git::resolve(name, argument) {
+        return binding;
+    }
+    if let Some(binding) = debug::resolve(name, argument).or_else(|| run::resolve(name, argument)) {
+        return binding;
+    }
+    if let Some(binding) = terminal::resolve(name, argument).or_else(|| agent::resolve(name, argument)) {
+        return binding;
+    }
+    if let Some(binding) = analysis::resolve(name, argument) {
+        return binding;
     }
 
     let command = own_command(name).or_else(|| Some(match name {
         "workspace::NewFile" | "editor::NewSource" => NewSource,
         "workspace::OpenFiles" => OpenFiles,
-        "workspace::Open" if cfg!(target_os = "windows") => OpenFolder,
         "editor::OpenSource" => OpenSource,
-        "workspace::Save" | "editor::SaveSource" => SaveSource,
+        "workspace::Save" | "workspace::SaveWithoutFormat" | "editor::SaveSource" => SaveSource,
         "workspace::SaveAs" => SaveSourceAs,
         "pane::CloseActiveItem" | "editor::CloseSource" => CloseSource,
         "command_palette::Toggle" | "workspace::OpenCommands" => Palette,
@@ -353,12 +395,6 @@ pub(crate) fn resolve(name: &str, argument: Option<&Value>) -> Result<WorkbenchB
         "workspace::ToggleRightDock" => ToggleRight,
         "workspace::ToggleBottomDock" => ToggleBottom,
         "terminal_panel::Toggle" => ToggleTerminal,
-        "diagnostics::Deploy" => SourceLanguageServer(LanguageServerCommand::Diagnostics),
-        "editor::GoToDefinition" => SourceLanguageServer(LanguageServerCommand::Definition),
-        "editor::FindAllReferences" => SourceLanguageServer(LanguageServerCommand::References),
-        "editor::Hover" => SourceLanguageServer(LanguageServerCommand::Hover),
-        "editor::ShowCompletions" => SourceLanguageServer(LanguageServerCommand::Complete),
-        "editor::Rename" => SourceLanguageServer(LanguageServerCommand::Rename),
         "editor::ToggleBreakpoint" => ToggleBreakpoint,
         "task::Spawn" => RunProjectTask,
         "task::Rerun" => RepeatProjectTask,
@@ -394,18 +430,13 @@ pub(crate) fn resolve(name: &str, argument: Option<&Value>) -> Result<WorkbenchB
         return Ok(WorkbenchBinding { action, scope, confirmation });
     }
     if let Some(binding) = crate::editor::keymap::resolve_editor_action(name, argument) {
-        return binding.map(|binding| WorkbenchBinding { action: binding.into_action(), scope: BindingScope::Source,
-            confirmation: false });
+        return binding.map(|binding| {
+            let scope = if binding.available_in_comparison() { BindingScope::Source } else { BindingScope::SourceBuffer };
+            WorkbenchBinding { action: binding.into_action(), scope, confirmation: false }
+        });
     }
-    if name == "workspace::Open" {
-        return Err(BindingReason::Unsupported("Revers has separate file and folder pickers"));
-    }
-    if name.starts_with("git::") || name.starts_with("git_panel::")
-        || name.starts_with("debugger::") || name.starts_with("task::")
-        || name.starts_with("terminal::") || name.starts_with("agent::") || name == "workspace::SendKeystrokes"
-        || name.starts_with("terminal_panel::") || name == "project_search::ToggleFocus"
-    {
-        return Err(BindingReason::Unsupported("No equivalent guarded operation in this panel"));
+    if let Some(reason) = unavailable::action(name) {
+        return Err(BindingReason::Unsupported(reason));
     }
     Err(BindingReason::UnknownAction)
 }

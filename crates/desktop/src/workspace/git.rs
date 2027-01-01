@@ -11,6 +11,7 @@ use gpui_kit::component::diff::{DiffSide, DiffState};
 use gpui_kit::*;
 
 use crate::{scoped_files::ScopedRoot, source::SourceFile};
+use super::keymap_actions::MenuCommand;
 
 use self::repository::{Change, ChangeKey, Group, Preview as LoadedPreview, Scan};
 
@@ -42,6 +43,8 @@ enum Preview {
 
 pub(super) struct GitPanel {
     root: PathBuf,
+    focus: FocusHandle,
+    scroll: UniformListScrollHandle,
     status: Status,
     selected: Option<ChangeKey>,
     preview: Preview,
@@ -53,9 +56,16 @@ pub(super) struct GitPanel {
 
 impl EventEmitter<GitAction> for GitPanel {}
 
+impl Focusable for GitPanel {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
 impl GitPanel {
-    pub(super) fn new(root: PathBuf) -> Self {
+    pub(super) fn new(root: PathBuf, cx: &mut Context<Self>) -> Self {
         Self {
+            focus: cx.focus_handle(), scroll: UniformListScrollHandle::new(),
             root, status: Status::Idle, selected: None, preview: Preview::None,
             revision: 0, preview_revision: 0, refresh_task: None, preview_task: None,
         }
@@ -149,6 +159,33 @@ impl GitPanel {
             });
         }));
         cx.notify();
+    }
+
+    fn move_selection(&mut self, command: MenuCommand, cx: &mut Context<Self>) {
+        let Status::Ready(rows) = &self.status else { return };
+        let entries = || rows.iter().enumerate().filter_map(|(index, row)| match row {
+            Row::Change(change) => Some((index, change)),
+            Row::Header(_) => None,
+        });
+        let selected = self.selected.as_ref().and_then(|key| {
+            entries().find_map(|(index, change)| (&change.key == key).then_some(index))
+        });
+        let target = match command {
+            MenuCommand::SelectFirst => entries().next(),
+            MenuCommand::SelectLast => entries().next_back(),
+            MenuCommand::SelectNext => entries().find(|&(index, _)| selected.is_none_or(|selected| index > selected)),
+            MenuCommand::SelectPrevious => entries().rfind(|&(index, _)| selected.is_none_or(|selected| index < selected)),
+            _ => return,
+        };
+        if let Some((index, change)) = target {
+            self.select(change.clone(), cx);
+            self.scroll.scroll_to_item(index, ScrollStrategy::Nearest);
+        }
+    }
+
+    fn source_available(&self) -> bool {
+        self.selected.is_some() && matches!(&self.preview,
+            Preview::Text { source: Some(_), .. } | Preview::Detail { source: Some(_), .. })
     }
 
     fn open_source(&mut self, line: Option<(DiffSide, usize)>, cx: &mut Context<Self>) {

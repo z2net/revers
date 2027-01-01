@@ -113,10 +113,15 @@ pub(super) fn local(root: &Path, task: &Definition, context: TaskContext) -> Res
         ensure!(names.insert(normalized), "Conflicting environment key {key}");
         overrides.insert(key.clone(), expand(value, &values, &mut budget)?);
     }
-    let inherited = HOST_ENV.iter().copied().filter(|key| !overrides.keys().any(|name| {
+    let mut inherited: BTreeMap<OsString, OsString> = HOST_ENV.iter().copied().filter(|key| !overrides.keys().any(|name| {
         if cfg!(windows) { name.eq_ignore_ascii_case(key) } else { name == *key }
     })).filter_map(|key| std::env::var_os(key).map(|value| (OsString::from(key), value))).collect();
     let bash = revers_bash::resolve_with(context.bash.as_deref())?;
+    if !overrides.keys().any(|name| revers_bash::is_path_variable(name))
+        && let Some(path) = bash.bundled_child_path(inherited.get(std::ffi::OsStr::new("PATH")).map(OsString::as_os_str))?
+    {
+        inherited.insert("PATH".into(), path);
+    }
     Ok(LocalTask { label, bash: bash.path, bash_version: bash.version, cwd, program, args, inherited, overrides, variables })
 }
 

@@ -15,6 +15,7 @@ use crate::keymaps::catalog::{BindingIntent, SourceId, TargetOs, VERSION, ZedBas
 use crate::keymaps::install::BindingDisposition;
 use crate::keymaps::inventory::{InventoryRow, RowDisposition};
 use crate::keymaps::source::SourceKind;
+use crate::workspace::keymap_actions::{SearchCommand, workbench};
 use super::{BindingFilter, KeymapsPage, OpenInput};
 
 impl Render for KeymapsPage {
@@ -40,7 +41,18 @@ impl Render for KeymapsPage {
             ClipboardPolicy::Never => "never",
             ClipboardPolicy::OnYank => "on yank",
         };
+        let mut context = KeyContext::default();
+        context.add("KeymapSettings");
+        context.add(SearchCommand::FocusSearch.context());
         v_flex().id("keyboard-profiles").min_h_0().h(window.viewport_size().height / 1.5).gap_2()
+            .key_context(context)
+            .on_action(cx.listener(|this, action: &SearchCommand, window, cx| {
+                if *action == SearchCommand::FocusSearch && !workbench::input_is_composing(window, cx) {
+                    this.search.update(cx, |input, cx| input.focus(window, cx));
+                } else {
+                    cx.propagate();
+                }
+            }))
             .child(div().text_sm().text_color(muted).child(format!("Active profile: {active}")))
             .when_some(running.and_then(|profile| profile.startup_error.as_ref()), |view, error| view
                 .child(div().text_sm().child(format!("Saved profile needs review: {error}"))))
@@ -227,13 +239,24 @@ impl KeymapsPage {
             Some(BindingIntent::Bind(action) | BindingIntent::Unbind(action)) => action.argument.as_ref().map(ToString::to_string),
             _ => None,
         };
-        let canonical = self.outcome(row).and_then(|outcome| outcome.canonical);
+        let outcome = self.outcome(row);
+        let canonical = outcome.and_then(|outcome| outcome.canonical);
+        let alternate = outcome.and_then(|outcome| outcome.alternate_target);
+        let scope = outcome.and_then(|outcome| outcome.scope);
+        let keys = outcome.and_then(|outcome| self.prepared.as_ref()?.keystrokes(outcome)).map(|keys| {
+            let os = cx.platform_info().os;
+            keys.iter().map(|key| key.display(os).to_string()).collect::<Vec<_>>().join(" ")
+        });
         div().id("keymap-binding-detail").w((width / 3.).min(px(300.))).min_h_0().flex_shrink_0()
             .pl_2().border_l_1().border_color(cx.theme().border).overflow_y_scrollbar().child(v_flex().gap_2()
                 .child(div().font_semibold().child(action_name(row).to_owned()))
                 .child(format!("{}:{}:{}", row.origin.source.path(), row.line, row.column))
                 .child(self.disposition(row))
+                .when_some(row.layer, |detail, layer| detail.child(format!("Profile layer: {}", layer + 1)))
                 .when_some(canonical, |detail, canonical| detail.child(format!("Revers action: {canonical}")))
+                .when_some(alternate, |detail, target| detail.child(format!("Additional unbind target: {target}")))
+                .when_some(scope, |detail, scope| detail.child(format!("Owner: {}", scope.label())))
+                .when_some(keys, |detail, keys| detail.child(format!("Prepared keys: {keys}")))
                 .when_some(row.context.as_ref(), |detail, context| detail.child(format!("Context: {context}")))
                 .when_some(argument, |detail, argument| detail.child(format!("Argument: {argument}"))))
     }
@@ -243,10 +266,10 @@ impl KeymapsPage {
             RowDisposition::Invalid(message) => message.to_string(),
             RowDisposition::Inactive(reason) => (*reason).into(),
             RowDisposition::Ready => match self.outcome(row).map(|row| &row.outcome) {
-                Some(BindingDisposition::Bound { confirmation: true }) => "Requires confirmation".into(),
-                Some(BindingDisposition::Bound { confirmation: false }) => "Available in its context".into(),
-                Some(BindingDisposition::Null) => "Suppresses a lower-priority binding".into(),
-                Some(BindingDisposition::Unbind) => "Unbinds an action".into(),
+                Some(BindingDisposition::Bound { confirmation: true }) => "Prepared · confirmation required".into(),
+                Some(BindingDisposition::Bound { confirmation: false }) => "Prepared for its context".into(),
+                Some(BindingDisposition::Null) => "Prepared null override".into(),
+                Some(BindingDisposition::Unbind) => "Prepared action unbind".into(),
                 Some(BindingDisposition::Unsupported(reason)) => reason.to_string(),
                 None => "Preview only".into(),
             },

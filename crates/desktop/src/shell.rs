@@ -5,14 +5,17 @@ use boltz_terminal::{PathStyle, Shell, TerminalBuilder, TerminalMode, TerminalSe
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme, Disableable, IconName, Sizable, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Disableable, IconName, Sizable, WindowExt, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use sysinfo::{ProcessStatus, ProcessesToUpdate, System};
+
+use crate::workspace::keymap_actions::terminal::BashAction;
 
 mod script;
 mod script_process;
 pub use script::ScriptOutput;
-pub(crate) use script::{ReadTaskContext, SourceContext, TaskContext};
+pub(crate) use script::{ReadTaskContext, SourceContext, TaskContext, TaskSelection};
 
 #[cfg(test)]
 mod script_tests;
@@ -38,6 +41,9 @@ pub struct BashPanel {
     root: PathBuf,
     program: Option<PathBuf>,
     view: Option<Entity<TerminalView>>,
+    selecting_program: bool,
+    terminal_selected: bool,
+    _observe_terminal: Option<Subscription>,
     focus: FocusHandle,
     state: State,
     status: String,
@@ -54,7 +60,8 @@ impl Focusable for BashPanel {
 impl BashPanel {
     pub fn new(root: PathBuf, cx: &mut Context<Self>) -> Self {
         Self {
-            root, program: None, view: None, focus: cx.focus_handle(),
+            root, program: None, view: None, selecting_program: false, terminal_selected: false, _observe_terminal: None,
+            focus: cx.focus_handle(),
             state: State::Idle, status: String::new(), details: String::new(), task: None,
         }
     }
@@ -77,27 +84,31 @@ impl BashPanel {
         self.view.as_ref().map(|view| view.read(cx).terminal().clone())
     }
 
-    fn choose(&self, window: &mut Window, cx: &mut Context<Self>) {
+    fn choose(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.running() || self.selecting_program { return }
+        self.selecting_program = true;
         let picker = cx.prompt_for_paths(PathPromptOptions {
             files: true, directories: false, multiple: false, prompt: Some("Choose Bash".into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             let result = picker.await;
             let _ = this.update_in(cx, |this, _, cx| {
+                this.selecting_program = false;
                 match result {
                     Ok(Ok(Some(paths))) if this.state == State::Idle => {
                         this.program = paths.into_iter().next();
                     }
                     Ok(Err(error)) => this.status = error.to_string(),
-                    _ => return,
+                    _ => {}
                 }
                 cx.notify();
             });
         }).detach();
+        cx.notify();
     }
 
     fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.running() {
+        if self.running() || self.selecting_program {
             return;
         }
         self.state = State::Starting;
@@ -119,21 +130,38 @@ impl BashPanel {
                 };
                 let builder = cx.update(|_, cx| {
                     let settings = TerminalSettings::get_global(cx);
-                    TerminalBuilder::new(
+                    let mut env = settings.env.clone();
+                    if !env.keys().any(|name| revers_bash::is_path_variable(name))
+                        && let Some(path) = bash.bundled_child_path(std::env::var_os("PATH").as_deref())?
+                    {
+                        let path = path.into_string().map_err(|_| anyhow::anyhow!("Bash child PATH is not UTF-8"))?;
+                        env.insert("PATH".into(), path);
+                    }
+                    Ok::<_, anyhow::Error>(TerminalBuilder::new(
                         Some(cwd.clone()), TerminalMode::interactive_with_completion(completion), shell,
-                        settings.env.clone(), settings.cursor_shape, settings.alternate_scroll,
+                        env, settings.cursor_shape, settings.alternate_scroll,
                         settings.max_scroll_history_lines, settings.path_hyperlink_regexes.clone(),
                         Duration::from_millis(settings.path_hyperlink_timeout_ms), false, window_id,
                         cx, Vec::new(), PathStyle::local(),
-                    )
-                })?.await?;
+                    ))
+                })??.await?;
                 Ok::<_, anyhow::Error>((builder, bash.version))
             }.await;
             let started = this.update_in(cx, |this, window, cx| {
                 match result {
                     Ok((builder, version)) => {
                         let terminal = cx.new(|cx| builder.subscribe(cx));
-                        let view = cx.new(|cx| TerminalView::new(terminal, cx));
+                        let view = cx.new(|cx| TerminalView::new(terminal.clone(), cx));
+                        this.terminal_selected = false;
+                        this._observe_terminal = Some(cx.subscribe(&terminal, |this, terminal, event, cx| {
+                            if matches!(event, boltz_terminal::Event::SelectionsChanged | boltz_terminal::Event::OutputReplaced) {
+                                let selected = terminal.read(cx).last_content().selection.is_some();
+                                if selected != this.terminal_selected {
+                                    this.terminal_selected = selected;
+                                    cx.notify();
+                                }
+                            }
+                        }));
                         if this.focus.contains_focused(window, cx) {
                             view.read(cx).focus_handle(cx).focus(window, cx);
                         }
@@ -211,11 +239,41 @@ impl BashPanel {
         self.status = status;
         cx.notify();
     }
+
+    fn use_default(&mut self, cx: &mut Context<Self>) {
+        if !self.running() && !self.selecting_program && self.program.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn key_action(&mut self, action: &BashAction, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.focus.contains_focused(window, cx) || window.active_dialog(cx).is_some() {
+            cx.propagate();
+            return;
+        }
+        match action {
+            BashAction::Focus => self.focus_handle(cx).focus(window, cx),
+            BashAction::Choose => self.choose(window, cx),
+            BashAction::UseDefault => self.use_default(cx),
+            BashAction::Start => self.start(window, cx),
+            BashAction::Stop => self.stop(window, cx),
+            BashAction::PasteText if self.state == State::Running => {
+                let focus = self.focus_handle(cx);
+                if focus.is_focused(window) {
+                    focus.dispatch_action(&boltz_terminal::Paste, window, cx);
+                } else {
+                    cx.propagate();
+                }
+            }
+            BashAction::PasteText => cx.propagate(),
+        }
+    }
 }
 
 impl Render for BashPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let busy = self.running();
+        let selecting_program = self.selecting_program;
         let choose = cx.weak_entity();
         let reset = choose.clone();
         let selected = self.program.is_some();
@@ -230,17 +288,21 @@ impl Render for BashPanel {
             .tooltip("Bash options").accessibility_label("Bash options")
             .dropdown_menu(move |menu, _, _| {
                 let (choose, reset) = (choose.clone(), reset.clone());
-                menu.item(PopupMenuItem::new("Choose Bash…").disabled(busy).on_click(move |_, window, cx| {
+                menu.item(PopupMenuItem::new("Choose Bash…").disabled(busy || selecting_program).on_click(move |_, window, cx| {
                     let _ = choose.update(cx, |panel, cx| panel.choose(window, cx));
-                })).item(PopupMenuItem::new("Use Default Bash").disabled(busy || !selected)
+                })).item(PopupMenuItem::new("Use Default Bash").disabled(busy || selecting_program || !selected)
                     .on_click(move |_, _, cx| {
-                        let _ = reset.update(cx, |panel, cx| {
-                            panel.program = None;
-                            cx.notify();
-                        });
+                        let _ = reset.update(cx, BashPanel::use_default);
                     }))
             });
-        v_flex().size_full().track_focus(&self.focus)
+        let mut terminal_context = KeyContext::default();
+        terminal_context.add("Terminal");
+        if self.terminal_selected { terminal_context.add("selection"); }
+        v_flex().size_full().track_focus(&self.focus).key_context("BashPanel")
+            .on_action(cx.listener(Self::key_action))
+            .capture_action(cx.listener(|this, _: &boltz_terminal::Paste, _, cx| {
+                if this.state == State::Running { cx.propagate(); }
+            }))
             .child(h_flex().h(px(32.)).gap_1().px_2()
                 .child(div().id("bash-status").min_w_0().flex_1().truncate().text_sm()
                     .text_color(cx.theme().muted_foreground)
@@ -255,8 +317,11 @@ impl Render for BashPanel {
                         .on_click(cx.listener(|this, _, window, cx| this.stop(window, cx)))
                 } else {
                     Button::new("start-bash").ghost().small().icon(IconName::Play).label("Start Bash")
+                        .disabled(selecting_program)
                         .tooltip("Start Bash").on_click(cx.listener(|this, _, window, cx| this.start(window, cx)))
                 }).child(menu))
-            .child(div().flex_1().min_h_0().children(self.view.clone()))
+            .when_some(self.view.clone(), |panel, view| {
+                panel.child(div().flex_1().min_h_0().key_context(terminal_context).child(view))
+            })
     }
 }

@@ -5,6 +5,7 @@ use gpui_kit::component::{IndexPath, Sizable, WindowExt, v_flex};
 use gpui_kit::*;
 
 use super::Sources;
+use crate::workspace::keymap_actions::{MenuCommand, workbench::{self, WorkbenchAction, WorkbenchOperation}};
 
 gpui_kit::actions!(revers_keymap, [RecentTabsAction, RecentTabsLastAction]);
 
@@ -13,6 +14,39 @@ pub(crate) fn action(select_last: bool) -> Box<dyn Action> {
 }
 
 impl Sources {
+    pub(super) fn dispatch_tab_action(&mut self, action: &WorkbenchAction, window: &mut Window, cx: &mut Context<Self>) {
+        use WorkbenchOperation::*;
+
+        let Some(active) = self.tabs.get(self.active) else { cx.propagate(); return };
+        let editor = active.code.read(cx);
+        if !editor.focus_handle(cx).is_focused(window) || editor.is_composing() || window.active_dialog(cx).is_some() {
+            cx.propagate();
+            return;
+        }
+        let count = self.tabs.len() + usize::from(self.analysis_path.is_some());
+        let target = match action.operation {
+            TabAt(index) => Some(index),
+            LastTab => count.checked_sub(1),
+            AlternateTab => self.recent_tabs.iter().rev().filter(|id| **id != active.code.entity_id())
+                .find_map(|id| self.tabs.iter().position(|tab| tab.code.entity_id() == *id)),
+            AdjacentTab { forward: true, wrap } => {
+                (self.active + 1 < self.tabs.len()).then_some(self.active + 1).or(wrap.then_some(0))
+            }
+            AdjacentTab { forward: false, wrap } => self.active.checked_sub(1)
+                .or_else(|| if wrap { self.tabs.len().checked_sub(1) } else { None }),
+            _ => { cx.propagate(); return }
+        };
+        if let Some(target) = target.filter(|&target| target < count) {
+            if target == self.tabs.len() {
+                self.tab_reveal.borrow_mut().take();
+                cx.emit(super::SourceAction::ShowAnalysis);
+                cx.notify();
+            } else {
+                self.select(target, None, true, window, cx);
+            }
+        }
+    }
+
     pub(super) fn note_recent_tab(&mut self, index: usize) {
         let selected = self.tabs[index].code.entity_id();
         self.recent_tabs.retain(|id| *id != selected && self.tabs.iter().any(|tab| tab.code.entity_id() == *id));
@@ -65,7 +99,10 @@ impl Sources {
             let entries_for_release = entries.clone();
             let shortcuts = shortcuts.clone();
             let width = px(510.).min((window.viewport_size().width - px(24.)).max(px(0.)));
-            dialog.width(width).title("Recent source tabs").child(v_flex().key_context("RecentSourceTabs")
+            let menu = state.clone();
+            dialog.width(width).title("Recent source tabs").child(v_flex()
+                .key_context(workbench::command_menu_context("RecentSourceTabs"))
+                .on_action(move |action: &MenuCommand, window, cx| workbench::command_menu(&menu, *action, window, cx))
                 .capture_key_down(move |event, window, cx| {
                     if let Some((_, last)) = shortcuts.iter()
                         .find(|(binding, _)| binding.match_keystrokes(std::slice::from_ref(&event.keystroke)) == Some(false))

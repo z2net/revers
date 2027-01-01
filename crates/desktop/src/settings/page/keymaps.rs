@@ -27,7 +27,7 @@ impl BindingFilter {
 
     fn label(self) -> &'static str {
         match self {
-            Self::Available => "Available",
+            Self::Available => "Prepared",
             Self::Unavailable => "Unavailable",
             Self::Inactive => "Inactive",
             Self::Overrides => "Null / unbind",
@@ -385,7 +385,8 @@ impl KeymapsPage {
                     .entry((row.origin.source, row.origin.section)).or_insert_with(|| context.to_lowercase().contains(&query)))
                 || row.origin.source.path().to_lowercase().contains(&query)
                 || render::action_name(row).to_lowercase().contains(&query)
-                || self.outcome(row).and_then(|outcome| outcome.canonical).is_some_and(|name| name.to_lowercase().contains(&query))
+                || self.outcome(row).is_some_and(|outcome| [outcome.canonical, outcome.alternate_target]
+                    .into_iter().flatten().any(|name| name.to_lowercase().contains(&query)))
                 || self.binding_filter(row).label().to_lowercase().contains(&query)
             {
                 Some(index)

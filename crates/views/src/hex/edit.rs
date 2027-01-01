@@ -89,7 +89,7 @@ impl AnalysisPanel {
         cx.notify();
     }
 
-    fn preview_inline_hex(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::hex) fn preview_inline_hex(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         if !self.ready() {
             return;
         }
@@ -155,8 +155,8 @@ impl AnalysisPanel {
                 el.child(div().text_sm().text_color(cx.theme().muted_foreground)
                     .child("Select the draft's byte in Working Bytes or clear the draft to edit another byte."))
             })
-            .child(Input::new(&edit.field).id("hex-edit-input").small().aria_label("Replacement bytes (hex)")
-                .disabled(!ready))
+            .child(div().key_context("HexEditInput").child(Input::new(&edit.field).id("hex-edit-input").small()
+                .aria_label("Replacement bytes (hex)").disabled(!ready)))
             .child(h_flex().flex_wrap().gap_1()
                 .child(action(&view, "hex-preview", "Preview", patchable && edit.dirty, Self::preview_inline_hex).ghost())
                 .child(action(&view, "hex-apply", "Apply", patchable && preview.is_some(), Self::apply_inline_hex))

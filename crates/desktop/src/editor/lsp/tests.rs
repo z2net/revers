@@ -8,6 +8,7 @@ use gpui_kit::test::{TestQueryExt, TestWindowExt};
 use gpui_kit::{Entity, Modifiers, TestAppContext, VisualTestContext};
 use serde_json::{Value, json};
 
+use crate::keymaps::{catalog::{ProfileChoice, ZedBase}, install, inventory::Inventory, source::SourceBundle};
 use crate::workspace::tests::{click, frame, open};
 
 use super::{documents, session::Config};
@@ -121,7 +122,20 @@ fn check_clangd_diagnostics(visual: &mut VisualTestContext, main: &Entity<Editor
     }));
     let position = Position::new(0, BROKEN.find("missing_value").unwrap() as u32);
     assert_eq!(&focused_editor(visual), main);
-    command(visual, "language server diagnostics");
+    let profile = Inventory::build(&SourceBundle {
+        user_keymap: Some(r#"[
+          {"context":"SourceBuffer", "bindings":{"f8":"diagnostics::Deploy"}},
+          {"context":"LspResults", "bindings":{"f9":"menu::SelectFirst","f10":"menu::Confirm"}}
+        ]"#.into()),
+        ..SourceBundle::default()
+    }, ProfileChoice { base: ZedBase::None, ..ProfileChoice::default() });
+    visual.update(|window, cx| {
+        let mut prepared = install::prepare(&profile.candidates(), true, cx).unwrap();
+        assert!(prepared.outcomes().iter().all(|row| matches!(row.outcome, install::BindingDisposition::Bound { .. })));
+        assert_eq!(install::apply(&mut prepared, window, cx, || Ok(())).unwrap(), install::ApplyState::Applied);
+    });
+    frame(visual);
+    visual.simulate_keystrokes("f8");
     let mut row = None;
     wait(visual, "diagnostic row", |visual| {
         row = visual.update(|window, _| window.elements().into_iter().find_map(|element| {
@@ -130,7 +144,7 @@ fn check_clangd_diagnostics(visual: &mut VisualTestContext, main: &Entity<Editor
         }));
         row.is_some()
     });
-    click_label(visual, &row.unwrap());
+    visual.simulate_keystrokes("f9 f10");
     wait(visual, "focused diagnostic Source at missing_value", |visual| visual.update(|window, cx| {
         window.focused_input(cx).and_then(|input| input.as_editor().cloned()).as_ref() == Some(editor)
             && editor.read(cx).cursor_position() == position

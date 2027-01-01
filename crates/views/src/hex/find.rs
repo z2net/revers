@@ -101,7 +101,7 @@ impl AnalysisPanel {
         cx.notify();
     }
 
-    fn select_hex_find_format(&mut self, text: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::hex) fn select_hex_find_format(&mut self, text: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.hex.find.text != text {
             self.hex.find.text = text;
             self.invalidate_hex_find(cx);
@@ -206,8 +206,8 @@ impl AnalysisPanel {
                 format_address(hit.address), hit.len, if hit.wrapped { " · Wrapped" } else { "" }))
         };
         v_flex().gap_1().min_w_0()
-            .child(Input::new(&find.field).id("hex-find-input").small()
-                .aria_label(if find.text { "Find UTF-8 text" } else { "Find hex bytes" }))
+            .child(div().key_context("HexFindInput").child(Input::new(&find.field).id("hex-find-input").small()
+                .aria_label(if find.text { "Find UTF-8 text" } else { "Find hex bytes" })))
             .child(h_flex().gap_1().flex_wrap()
                 .child(action(&view, "hex-find-format-hex", "Hex", enabled,
                     |panel, window, cx| panel.select_hex_find_format(false, window, cx)).ghost().selected(!find.text))

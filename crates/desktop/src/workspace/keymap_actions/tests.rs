@@ -3,7 +3,7 @@ use std::{cell::Cell, sync::Arc, time::{Duration, Instant}};
 use gpui_kit::base::Root;
 use gpui_kit::component::WindowExt;
 use gpui_kit::test::TestQueryExt;
-use gpui_kit::{AppContext, KeyBindingContextPredicate, Modifiers, TestAppContext, VisualTestContext};
+use gpui_kit::{AppContext, KeyBindingContextPredicate, KeyContext, Keystroke, Modifiers, TestAppContext, VisualTestContext};
 use serde_json::Value;
 
 use crate::editor::keymap::{ClipboardPolicy, EditorModeProfile, activate_editor_profile};
@@ -21,6 +21,186 @@ fn bind(keys: &str, action: &str, argument: Option<Value>, order: usize) -> Bind
         use_key_equivalents: false, source_rank: Some(0),
         intent: BindingIntent::Bind(ActionSpec { name: action.into(), argument, origin }),
     }
+}
+
+#[gpui_kit::test]
+fn typed_source_sequences_preserve_args_focus_and_validate_before_dispatch(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let (handle, workspace) = open(cx, folder.path().to_owned());
+    let mut visual = VisualTestContext::from_window(handle.into(), cx);
+    frame(&mut visual);
+    let candidates = [
+        bind("alt-f8", "action::Sequence", Some(serde_json::json!([
+            ["editor::MoveToBeginningOfLine", { "stop_at_indent": true, "stop_at_soft_wraps": false }],
+            ["action::Sequence", [null, "editor::SelectRight", "editor::Cut"]]
+        ])), 0),
+        bind("alt-f9", "action::Sequence", Some(serde_json::json!(["editor::SelectAll", "editor::GoToDefinition"])), 1),
+        bind("alt-f10", "action::Sequence", Some(serde_json::json!([null, ["action::Sequence", []]])), 2),
+    ];
+    visual.update(|window, cx| {
+        let mut prepared = install::prepare(&candidates, false, cx).unwrap();
+        assert!(matches!(prepared.outcomes()[0].outcome, BindingDisposition::Bound { .. }));
+        assert!(matches!(prepared.outcomes()[1].outcome, BindingDisposition::Unsupported(_)));
+        assert!(matches!(prepared.outcomes()[2].outcome, BindingDisposition::Unsupported(_)));
+        assert_eq!(install::apply(&mut prepared, window, cx, || Ok(())).unwrap(), ApplyState::Applied);
+        let comparison = ["Workbench", "SourcePane", "SourceComparison", "Input mode=editor"]
+            .map(|context| KeyContext::parse(context).unwrap());
+        let keys = [Keystroke::parse("alt-f8").unwrap()];
+        let keymap = cx.key_bindings();
+        let (actions, _) = keymap.borrow().bindings_for_input(&keys, &comparison);
+        assert!(actions.iter().all(|binding| binding.action().name() != "action::Sequence"));
+    });
+    frame(&mut visual);
+    let read = |cx: &TestAppContext| workspace.read_with(cx, |workspace, cx| {
+        let sources = workspace.sources.read(cx);
+        (sources.text(cx).unwrap().to_string(), sources.editor_status(cx).unwrap().column)
+    });
+    visual.simulate_input("  abc");
+    let original = read(cx);
+    visual.simulate_keystrokes("alt-f9 alt-f10");
+    assert_eq!(read(cx), original);
+    visual.simulate_keystrokes("alt-f8");
+    assert_eq!(read(cx), ("  bc".to_owned(), 3));
+}
+
+#[gpui_kit::test]
+fn keymap_context_keeps_known_absence_and_exact_menu_ownership(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let (handle, _) = open(cx, folder.path().to_owned());
+    let mut visual = VisualTestContext::from_window(handle.into(), cx);
+    frame(&mut visual);
+    let candidate = |keys, context: &str, order| {
+        let mut candidate = bind(keys, "menu::SelectNext", None, order);
+        candidate.context = Some(Arc::from(context));
+        candidate.predicate = Some(Arc::new(KeyBindingContextPredicate::parse(context).unwrap()));
+        candidate
+    };
+    let mut files = candidate("space", "ProjectPanel && not_editing", 3);
+    if let BindingIntent::Bind(action) = &mut files.intent {
+        action.name = "project_panel::Open".into();
+    }
+    let search = |keys, context, order| {
+        let mut row = candidate(keys, context, order);
+        if let BindingIntent::Bind(action) = &mut row.intent {
+            action.name = "project_search::ToggleFocus".into();
+        }
+        row
+    };
+    let candidates = [
+        candidate("f8", "GitPanel && (ChangesList || HistoryList) && !GitBranchSelector && !GitRepositorySelector", 0),
+        candidate("f9", "GitPanel && GitBranchSelector", 1),
+        candidate("f10", "GitPanel && !MyUnregisteredContext", 2),
+        files,
+        search("f11", "ProjectSearchBar && !in_replace", 4),
+        search("f12", "ProjectSearchBar && in_replace", 5),
+        search("alt-f11", "BufferSearchBar && !in_replace", 6),
+        search("alt-f12", "!(ProjectSearchBar && in_replace)", 7),
+        search("shift-f11", "ProjectSearchBar || (Editor && !in_replace)", 8),
+    ];
+    let named = |keys, action: &str, context, order| {
+        let mut row = candidate(keys, context, order);
+        if let BindingIntent::Bind(spec) = &mut row.intent {
+            spec.name = action.into();
+        }
+        row
+    };
+    let mut unbind = candidate("alt-f9", "Picker > Editor", 13);
+    if let BindingIntent::Bind(spec) = &unbind.intent {
+        unbind.intent = BindingIntent::Unbind(spec.clone());
+    }
+    let mut null = candidate("alt-f10", "Picker > Editor", 14);
+    null.intent = BindingIntent::Null;
+    let finder_context = "FileFinder || (FileFinder > Picker > Editor)";
+    let mut unbind_repeat = named("alt-p", "file_finder::Toggle", finder_context, 23);
+    if let BindingIntent::Bind(spec) = &unbind_repeat.intent {
+        unbind_repeat.intent = BindingIntent::Unbind(spec.clone());
+    }
+    let focus_rows = [
+        candidate("alt-f6", "Picker > Editor", 9),
+        named("alt-f7", "menu::Cancel", "Picker > Editor", 10),
+        candidate("alt-f9", "FileFinder || CommandPalette", 11),
+        candidate("alt-f10", "FileFinder || CommandPalette", 12),
+        unbind,
+        null,
+        named("alt-f8", "menu::SecondaryConfirm", "Picker > Editor", 15),
+        named("alt-f8", "search::ToggleReplace", "ProjectSearchBar", 16),
+        named("alt-f8", "search::ToggleRegex", "ProjectSearchView", 17),
+        named("alt-f8", "editor::SignatureHelpNext", "Editor && showing_signature_help", 18),
+        named("alt-f8", "editor::SignatureHelpPrevious", "Editor && showing_signature_help", 19),
+        named("alt-f8", "search::ToggleRegex", "ProjectSearchBar || BufferSearchBar", 20),
+        named("alt-p", "file_finder::Toggle", "Workspace", 21),
+        named("alt-p", "file_finder::Toggle", finder_context, 22),
+        unbind_repeat,
+    ];
+    visual.update(|window, cx| {
+        use super::BindingReason::{UnreachableContext, UnrepresentableContext, Unsupported};
+        let mut prepared = install::prepare(&candidates, false, cx).unwrap();
+        assert!(matches!(prepared.outcomes()[0].outcome, BindingDisposition::Bound { .. }));
+        assert!(matches!(prepared.outcomes()[1].outcome, BindingDisposition::Unsupported(UnreachableContext(_))));
+        assert!(matches!(prepared.outcomes()[2].outcome, BindingDisposition::Unsupported(UnrepresentableContext(_))));
+        assert!(matches!(prepared.outcomes()[3].outcome, BindingDisposition::Bound { .. }));
+        assert!(matches!(prepared.outcomes()[4].outcome, BindingDisposition::Bound { .. }));
+        assert!(matches!(prepared.outcomes()[5].outcome, BindingDisposition::Unsupported(UnreachableContext(_))));
+        for outcome in &prepared.outcomes()[6..] {
+            assert!(matches!(outcome.outcome, BindingDisposition::Unsupported(UnrepresentableContext(_))));
+        }
+        assert_eq!(install::apply(&mut prepared, window, cx, || Ok(())).unwrap(), ApplyState::Applied);
+        let keys = [Keystroke::parse("f8").unwrap()];
+        let map = cx.key_bindings();
+        let resolves = |leaf| {
+            let stack = ["Workbench", leaf].map(|context| KeyContext::parse(context).unwrap());
+            map.borrow().bindings_for_input(&keys, &stack).0.first().map(|binding| binding.action().name())
+        };
+        assert_eq!(resolves("GitPanel ChangesList KeymapMenuNext"), Some("menu::SelectNext"));
+        assert_ne!(resolves("GitPanel ChangesList"), Some("menu::SelectNext"));
+        let space = [Keystroke::parse("space").unwrap()];
+        let stack = ["Workbench", "ProjectFiles not_editing"].map(|context| KeyContext::parse(context).unwrap());
+        assert_eq!(map.borrow().bindings_for_input(&space, &stack).0.first().map(|binding| binding.action().name()),
+            Some("project_panel::Open"));
+        let editing = ["Workbench", "ProjectFiles", "Input"].map(|context| KeyContext::parse(context).unwrap());
+        assert!(!map.borrow().bindings_for_input(&space, &editing).0.iter()
+            .any(|binding| binding.action().name() == "project_panel::Open"));
+        let project = ["Workbench", "ProjectSearchBar", "Input"].map(|context| KeyContext::parse(context).unwrap());
+        let buffer = ["Workbench", "SearchPanel", "Input"].map(|context| KeyContext::parse(context).unwrap());
+        let toggle = [Keystroke::parse("f11").unwrap()];
+        assert_eq!(map.borrow().bindings_for_input(&toggle, &project).0.first().map(|binding| binding.action().name()),
+            Some("project_search::ToggleFocus"));
+        assert!(map.borrow().bindings_for_input(&toggle, &buffer).0.is_empty());
+
+        let mut prepared = install::prepare(&focus_rows, false, cx).unwrap();
+        let outcomes = prepared.outcomes();
+        assert!(outcomes[..4].iter().all(|row| matches!(row.outcome, BindingDisposition::Bound { .. })));
+        assert!(matches!(outcomes[4].outcome, BindingDisposition::Unbind));
+        assert!(matches!(outcomes[5].outcome, BindingDisposition::Null));
+        assert!(outcomes[6..11].iter().all(|row| matches!(row.outcome, BindingDisposition::Unsupported(Unsupported(_)))));
+        assert!(matches!(outcomes[11].outcome, BindingDisposition::Bound { .. }));
+        assert!(outcomes[12..15].iter().all(|row| row.canonical == Some("revers_keymap::FindFile")));
+        assert!(matches!(outcomes[13].outcome, BindingDisposition::Bound { .. }));
+        assert!(matches!(outcomes[14].outcome, BindingDisposition::Unbind));
+        assert_eq!(install::apply(&mut prepared, window, cx, || Ok(())).unwrap(), ApplyState::Applied);
+        let map = cx.key_bindings();
+        let match_key = |key: &'static str, contexts: &[&str]| {
+            let keys = [Keystroke::parse(key).unwrap()];
+            let stack = contexts.iter().map(|node| KeyContext::parse(node).unwrap()).collect::<Vec<_>>();
+            map.borrow().bindings_for_input(&keys, &stack).0.first().map(|binding| binding.action().name())
+        };
+        let finder = ["FileFinder", "PickerQuery KeymapMenuNext KeymapMenuCancel", "Input"];
+        let palette = ["CommandPalette KeymapMenuNext KeymapMenuCancel", "Input"];
+        assert_eq!(match_key("alt-f6", &finder), Some("menu::SelectNext"));
+        assert_eq!(match_key("alt-f7", &finder), Some("menu::Cancel"));
+        assert_eq!(match_key("alt-f6", &["FileFinder", "PickerQuery", "Input"]), None);
+        for key in ["alt-f6", "alt-f7", "alt-f9", "alt-f10"] {
+            assert_eq!(match_key(key, &["PermissionDialog", "Input"]), None);
+        }
+        for key in ["alt-f9", "alt-f10"] {
+            assert_eq!(match_key(key, &finder), None);
+            assert_eq!(match_key(key, &palette), Some("menu::SelectNext"));
+        }
+        assert_eq!(match_key("alt-f8", &["SearchPanel", "Input"]), Some("search::ToggleRegex"));
+        assert_eq!(match_key("alt-f8", &["ProjectSearchBar", "Input"]), None);
+        assert_eq!(match_key("alt-p", &["Workbench"]), Some("revers_keymap::FindFile"));
+        assert_eq!(match_key("alt-p", &finder), None);
+    });
 }
 
 #[gpui_kit::test]

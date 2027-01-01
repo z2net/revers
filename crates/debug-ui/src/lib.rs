@@ -145,6 +145,14 @@ impl DebugPanel {
         }
     }
 
+    pub fn review_launch_from_keyboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.key_command_enabled(DebugKeyCommand::Start)
+            && matches!(&self.environment.destination, DebugDestination::Isolated(_))
+        {
+            self.prepare_environment(window, cx);
+        }
+    }
+
     fn choose(&self, input: Entity<InputState>, window: &mut Window, cx: &mut Context<Self>) {
         let directory = input == self.runtime || input == self.environment.cwd;
         let review = self.environment.revision;

@@ -125,6 +125,7 @@ pub(in crate::editor) struct EditorSurface {
     pub(super) completion: bool,
     pub(super) code_actions: bool,
     pub(super) signatures: bool,
+    pub(super) search_open: bool,
 }
 
 impl EditorSurface {
@@ -133,6 +134,7 @@ impl EditorSurface {
             completion: editor.completion_menu_state().open,
             code_actions: editor.code_action_menu_state().open,
             signatures: editor.signature_help().is_some(),
+            search_open: editor.search_session().open,
         }
     }
 
@@ -243,6 +245,11 @@ impl BufferKeymap {
         }
         if surface.signatures {
             context.add("showing_signature_help");
+        }
+        if surface.search_open {
+            use crate::workspace::keymap_actions::SearchCommand::{SelectNextMatch, SelectPreviousMatch};
+            context.add(SelectNextMatch.context());
+            context.add(SelectPreviousMatch.context());
         }
         if self.emacs_mark.is_some() {
             context.add("selection_mode");

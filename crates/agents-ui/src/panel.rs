@@ -1,11 +1,11 @@
-use crate::{profiles::ProfileForm, thread::{Decision, History, Thread}};
+use crate::{keymap::{AgentKeyAction, composer_context}, profiles::ProfileForm, thread::{Decision, History, Thread}};
 use gpui_kit::component::alert::Alert;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement;
-use gpui_kit::component::{ActiveTheme, Disableable, Icon, IconName, Selectable, Sizable, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Disableable, Icon, IconName, Selectable, Sizable, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use revers_agents::{Connection, Event, Profile, SessionState};
@@ -86,6 +86,50 @@ impl AgentPanel {
             self.showing_settings = false;
             thread.draft.update(cx, |draft, cx| draft.focus(window, cx));
             cx.notify();
+        }
+    }
+
+    pub(crate) fn select_by_shortcut(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.consent_pending || self.showing_form || self.threads.get(index).is_none() {
+            return false;
+        }
+        self.select(index, window, cx);
+        true
+    }
+
+    fn key_action(&mut self, action: &AgentKeyAction, window: &mut Window, cx: &mut Context<Self>) {
+        use AgentKeyAction::*;
+
+        if self.showing_form || self.consent_pending || window.active_dialog(cx).is_some() {
+            cx.propagate();
+            return;
+        }
+        let draft = self.active_draft().read(cx);
+        let draft_focused = draft.focus_handle(cx).is_focused(window);
+        if draft_focused && draft.is_composing() {
+            cx.propagate();
+            return;
+        }
+        let thread = self.active.and_then(|index| self.threads.get(index).map(|thread| (index, thread)));
+        let awaiting_decision = thread.is_some_and(|(_, thread)| !thread.decisions.is_empty());
+        match action {
+            FocusCompose => self.active_draft().update(cx, |draft, cx| draft.focus(window, cx)),
+            AddHarness if !awaiting_decision => self.show_form(window, cx),
+            NewThread if !awaiting_decision && self.profile.is_some_and(|index| self.profiles.get(index).is_some()) => {
+                self.open(window, cx);
+            }
+            Send | Stop if draft_focused => {
+                let Some((index, thread)) = thread.filter(|(_, thread)| thread.connection.is_some()) else {
+                    cx.propagate();
+                    return;
+                };
+                match action {
+                    Send if thread.state == SessionState::Ready && !awaiting_decision && !thread.sending => self.send(index, cx),
+                    Stop if thread.state == SessionState::Prompting => self.command(index, Connection::cancel, cx),
+                    _ => cx.propagate(),
+                }
+            }
+            _ => cx.propagate(),
         }
     }
 
@@ -507,7 +551,7 @@ impl AgentPanel {
                     .child(self.decisions_view(index, cx)).overflow_y_scrollbar()
             ))
             .child(v_flex().gap_1().px_3().py_2().border_t_1().border_color(border)
-                .child(div().key_context("AgentCompose")
+                .child(div().key_context(composer_context())
                     .child(Textarea::new(&thread.draft).h(px(72.)).aria_label("Agent message")))
                 .child(h_flex().justify_end().when_else(show_stop, |row| row
                     .child(Button::new("agent-cancel").ghost().xsmall().compact().size(px(24.))
@@ -546,7 +590,7 @@ impl AgentPanel {
                 |row| row.child(Button::new("agent-add-harness").ghost().xsmall().label("Add Harness")
                     .on_click(cx.listener(|this, _, window, cx| this.show_form(window, cx)))));
         v_flex().size_full().justify_end().gap_1().p_3()
-            .child(div().key_context("AgentCompose")
+            .child(div().key_context(composer_context())
                 .child(Textarea::new(&self.draft).h(px(90.)).aria_label("Agent message")))
             .child(controls).into_any_element()
     }
@@ -562,6 +606,7 @@ impl Render for AgentPanel {
             self.draft_view(cx)
         };
         v_flex().size_full().min_h_0().key_context("AgentPanel")
+            .on_action(cx.listener(Self::key_action))
             .when_some(self.error.clone(), |view, error| {
                 view.child(Alert::error("agent-error", error).on_close(cx.listener(|this, _, _, cx| {
                     this.error = None;
@@ -599,9 +644,9 @@ fn new_draft(text: &str, window: &mut Window, cx: &mut App) -> Entity<TextareaSt
 
 #[cfg(test)]
 mod tests {
-    use super::{AgentPanel, History, Thread, h_flex, new_draft, v_flex};
-    use crate::{AgentThreads, AgentThreadsAction, AgentThreadsToolbar};
-    use gpui_kit::{AppContext, Entity, Focusable, Modifiers, TestAppContext, VisualTestContext, Window, px, size};
+    use super::{AgentPanel, Decision, History, Thread, h_flex, new_draft, v_flex};
+    use crate::{AgentKeyAction, AgentThreads, AgentThreadsAction, AgentThreadsToolbar};
+    use gpui_kit::{AppContext, Entity, Focusable, KeyBinding, Modifiers, TestAppContext, VisualTestContext, Window, px, size};
     use gpui_kit::base::Root;
     use gpui_kit::test::{TestQueryExt, TestWindowExt};
     use revers_agents::{Limits, Profile, SessionState};
@@ -646,7 +691,14 @@ mod tests {
 
     #[gpui_kit::test]
     fn filtering_preserves_the_original_thread_and_its_draft(cx: &mut TestAppContext) {
-        cx.update(gpui_kit::init);
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.bind_keys([
+                KeyBinding::new("f8", AgentKeyAction::NextVisibleThread, Some("AgentThreads")),
+                KeyBinding::new("ctrl-enter", AgentKeyAction::Send, Some("AgentCompose")),
+                KeyBinding::new("ctrl-n", AgentKeyAction::NewThread, Some("AgentPanel")),
+            ]);
+        });
         let project = std::env::current_dir().unwrap().join("first").join("fixture");
         let other = project.parent().unwrap().parent().unwrap().join("second").join("fixture");
         let actions = Rc::new(Cell::new(0));
@@ -732,12 +784,12 @@ mod tests {
         visual.simulate_click(search, Modifiers::none());
         visual.simulate_input("second");
         draw(&mut visual);
-        let row = visual.update(|window, cx| {
+        visual.update(|window, cx| {
             assert_eq!(panel.read(cx).active, Some(0));
             assert!(window.try_find_by_label("Local #1 · Ready").is_none());
-            window.find_by_label("Local #2 · Ready").bounds().center()
+            assert!(window.find_by_label("Local #2 · Ready").visible());
         });
-        visual.simulate_click(row, Modifiers::none());
+        visual.simulate_keystrokes("f8");
         draw(&mut visual);
         visual.update(|window, cx| {
             let panel = panel.read(cx);
@@ -745,6 +797,30 @@ mod tests {
             assert_eq!(panel.active, Some(1));
             assert_eq!(panel.active_draft().read(cx).value().as_ref(), "Second draft");
         });
+        visual.simulate_keystrokes("enter");
+        draw(&mut visual);
+        visual.update(|_, cx| panel.update(cx, |panel, cx| {
+            let draft = panel.active_draft().read(cx).value();
+            assert!(draft.contains('\n'));
+            assert_eq!(draft.replace('\n', ""), "Second draft");
+            let thread = &mut panel.threads[1];
+            thread.decisions.insert(1, Decision::Tool { tool: Value::Null, options: Vec::new() });
+            panel.profiles.push(thread.profile.clone());
+            panel.profile = Some(0);
+            cx.notify();
+        }));
+        draw(&mut visual);
+        visual.simulate_keystrokes("ctrl-enter ctrl-n");
+        draw(&mut visual);
+        assert!(cx.pending_prompt().is_none());
+        visual.update(|_, cx| panel.update(cx, |panel, cx| {
+            assert_eq!(panel.active, Some(1));
+            assert!(!panel.threads[1].sending);
+            assert!(panel.threads[1].decisions.remove(&1).is_some());
+            assert_eq!(panel.threads[0].draft.read(cx).value().as_ref(), "First draft");
+            assert_eq!(panel.threads[1].draft.read(cx).value().replace('\n', ""), "Second draft");
+            cx.notify();
+        }));
         visual.update(|_, cx| threads.update(cx, |threads, cx| threads.set_toolbar_external(false, cx)));
         draw(&mut visual);
         let search = visual.update(|window, _| {

@@ -48,7 +48,7 @@ fn title(kind: &str) -> &str {
     }
 }
 
-fn filterable(kind: &str) -> bool {
+pub(super) fn filterable(kind: &str) -> bool {
     matches!(kind, "regions" | "imports" | "exports" | "notes" | "strings" | "find" | "find_hex"
         | "functions" | "symbols" | "file_symbols" | "debug_symbols" | "types" | "source_lines"
         | "sections" | "relocations" | "discover" | "calls" | "xrefs")
@@ -146,7 +146,7 @@ impl AnalysisPanel {
             })
     }
 
-    fn select_report(&mut self, kind: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn select_report(&mut self, kind: &str, window: &mut Window, cx: &mut Context<Self>) {
         if kind == PROJECTION_REPORT {
             self.open_projection(window, cx);
             return;
@@ -174,7 +174,7 @@ impl AnalysisPanel {
         self.navigate(query, window, cx);
     }
 
-    fn page(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn page(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
         let mut query = self.query().clone();
         query.skip = if forward {
             let Some(next) = self.report.as_ref().and_then(|report| report.next) else { return };
@@ -200,7 +200,7 @@ impl AnalysisPanel {
         }
     }
 
-    fn detail(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn detail(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(row) = self.report.as_ref().and_then(|report| report.rows.get(ix)) else { return };
         let text = format!("{}\n\n{}", row.label, row.detail);
         self.detail.update(cx, |editor, cx| editor.set_value(text, window, cx));
@@ -208,7 +208,7 @@ impl AnalysisPanel {
         cx.notify();
     }
 
-    fn attach(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn attach(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         let (Some(document), Some(report)) = (&self.document, &self.report) else { return };
         let query = self.query();
         let version = document.version();
@@ -307,7 +307,7 @@ impl Render for AnalysisPanel {
                 .when(!self.compact_header, |el| el.child(div().id("analysis-context-path").test_support()
                     .min_w_0().flex_1().truncate().text_sm().text_color(cx.theme().muted_foreground)
                     .child(display_path(path))))
-                .child(div().flex_1().min_w_0().when(!self.compact_header, |el| el.max_w(px(192.))).child(Input::new(&self.address)
+                .child(div().flex_1().min_w_0().key_context("AnalysisAddress").when(!self.compact_header, |el| el.max_w(px(192.))).child(Input::new(&self.address)
                     .small().disabled(!ready).aria_label("Address")))
                 .child(icon_action(&view, "go-to-address", "Go to Address", IconName::ArrowRight, ready, Self::go)))
             .child(self.analysis_options(&view));
@@ -356,7 +356,8 @@ impl Render for AnalysisPanel {
                     .child(action(&view, "cancel-open", "Cancel", true, Self::cancel_open)))
                 .when(self.has_edit_drafts(), |el| el.child(Label::new("Cancel to apply or clear the outstanding drafts."))))
             .when(path.is_some() && filterable(&query.kind), |el| el.child(h_flex().gap_1().px_1()
-                .child(Input::new(&self.filter).small().disabled(!ready).aria_label("Filter or search"))
+                .child(div().key_context("AnalysisFilter").child(Input::new(&self.filter).small()
+                    .disabled(!ready).aria_label("Filter or search")))
                 .child(action(&view, "apply-filter", if query.kind.starts_with("find") { "Find" } else { "Filter" },
                     ready, Self::search).ghost())))
             .when(!self.status.is_empty(), |el| el.child(Label::new(self.status.clone())))

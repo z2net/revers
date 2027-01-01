@@ -41,8 +41,28 @@ impl MemoryDump {
 }
 
 impl DebugPanel {
+    pub fn show_memory_dump_from_keyboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.dump.expanded && self.dump_available() {
+            self.dump.expanded = true;
+            if self.dump.address.read(cx).value().is_empty() {
+                self.use_dump_pc(window, cx);
+            }
+            cx.notify();
+        }
+    }
+
+    pub fn save_memory_dump_from_keyboard(&mut self, cx: &mut Context<Self>) {
+        if self.dump_form_visible() && self.session.as_ref().is_some_and(Session::can_dump_memory) {
+            self.choose_dump_file(cx);
+        }
+    }
+
     pub(super) fn dump_form_visible(&self) -> bool {
-        self.dump.expanded && self.historical.is_none() && self.session.as_ref().is_some_and(|session| {
+        self.dump.expanded && self.dump_available()
+    }
+
+    fn dump_available(&self) -> bool {
+        self.historical.is_none() && self.session.as_ref().is_some_and(|session| {
             session.capabilities.supports_read_memory_request
                 && session.active_stop().and_then(|stop| stop.active_frame()).is_some()
         })

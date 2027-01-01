@@ -139,9 +139,134 @@ fn modal_source_ranges_and_emacs_region_preserve_undo(cx: &mut TestAppContext) {
     dispatch(&mut visual, "editor::SwapSelectionEnds");
     assert!(editor.read_with(cx, |state, _| state.is_selection_reversed()));
     dispatch(&mut visual, "editor::KillRingCut");
-    assert!(editor.read_with(cx, |state, _| state.value() == "\nq\u{301}ζ\nlast"));
+    assert!(editor.read_with(cx, |state, _| state.value() == "🌿\nq\u{301}ζ\nlast"));
     dispatch(&mut visual, "editor::KillRingYank");
     assert!(editor.read_with(cx, |state, _| state.value() == TEXT));
+
+    visual.update(|window, cx| {
+        keymap::activate_editor_profile(keymap::EditorModeProfile::Helix, keymap::ClipboardPolicy::Never, cx);
+        editor.update(cx, |state, cx| {
+            state.set_selected_range(0..0, cx);
+            state.focus(window, cx);
+        });
+    });
+    frame(&mut visual);
+    dispatch(&mut visual, "vim::HelixGotoLine");
+    assert_eq!(editor.read_with(cx, |state, _| state.cursor_position().line), 0);
+    visual.update(|window, cx| {
+        let count = keymap::resolve_editor_action("vim::Number", Some(&serde_json::json!(2))).unwrap().unwrap().into_action();
+        editor.read(cx).focus_handle(cx).dispatch_action(count.as_ref(), window, cx);
+    });
+    dispatch(&mut visual, "vim::HelixGotoLine");
+    assert_eq!(editor.read_with(cx, |state, _| state.cursor_position().line), 1);
+    assert!(editor.read_with(cx, |state, _| state.value() == TEXT));
+}
+
+#[gpui_kit::test]
+fn source_line_shortcuts_preserve_directed_selections_and_local_wrap(cx: &mut TestAppContext) {
+    use gpui_kit::base::Root;
+    use gpui_kit::{AppContext, Focusable};
+    use serde_json::{Value, json};
+    use crate::workspace::keymap_actions::BindingReason;
+    use super::{Sources, keymap};
+
+    cx.update(gpui_kit::init);
+    let folder = tempfile::tempdir().unwrap();
+    let mut sources = None;
+    let handle = cx.add_window(|window, cx| {
+        let view = cx.new(|cx| Sources::new(folder.path().to_owned(), window, cx));
+        sources = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let sources = sources.unwrap();
+    let editor = sources.read_with(cx, |source, _| source.tabs[0].code.clone());
+    let mut visual = VisualTestContext::from_window(handle.into(), cx);
+    visual.update(|window, cx| editor.update(cx, |state, cx| {
+        state.set_value("  abc\nde\nxyz", window, cx);
+        state.set_selections(vec![(3..9, true)], cx);
+        state.focus(window, cx);
+    }));
+    frame(&mut visual);
+    let dispatch = |visual: &mut VisualTestContext, name, argument: Option<Value>| {
+        let action = keymap::resolve_editor_action(name, argument.as_ref()).unwrap().unwrap().into_action();
+        visual.update(|window, cx| editor.read(cx).focus_handle(cx).dispatch_action(action.as_ref(), window, cx));
+        frame(visual);
+    };
+    dispatch(&mut visual, "editor::SplitSelectionIntoLines", None);
+    assert_eq!(editor.read_with(cx, |state, _| state.selections()), vec![(5..5, false), (8..8, false)]);
+    visual.update(|_, cx| editor.update(cx, |state, cx| state.set_selections(vec![(3..10, true)], cx)));
+    dispatch(&mut visual, "editor::SplitSelectionIntoLines", Some(serde_json::json!({"keep_selections":true})));
+    assert_eq!(editor.read_with(cx, |state, _| state.selections()), vec![(3..5, false), (6..8, false), (9..10, false)]);
+    visual.update(|_, cx| editor.update(cx, |state, cx| state.set_selections(vec![(4..7, true)], cx)));
+    dispatch(&mut visual, "editor::NewlineBelow", None);
+    assert_eq!(editor.read_with(cx, |state, _| state.value()), "  abc\n  \nde\nxyz");
+    assert_eq!(editor.read_with(cx, |state, _| state.selections()), vec![(8..8, false)]);
+    let initial = sources.read_with(cx, |source, _| source.preferences.soft_wrap);
+    dispatch(&mut visual, "editor::ToggleSoftWrap", None);
+    assert_eq!(sources.read_with(cx, |source, _| source.tabs[0].wrap_override), Some(!initial));
+    dispatch(&mut visual, "editor::ToggleSoftWrap", None);
+    assert_eq!(sources.read_with(cx, |source, _| source.tabs[0].wrap_override), None);
+
+    visual.update(|window, cx| editor.update(cx, |state, cx| {
+        state.set_highlighter("rust", cx);
+        state.set_folding(true, window, cx);
+        state.set_value("fn outer() {\n    if true {\n        let n = 1;\n    }\n}\n", window, cx);
+        state.set_selected_range(0..0, cx);
+    }));
+    frame(&mut visual);
+    let folded = |cx: &TestAppContext| editor.read_with(cx, |state, _| {
+        state.display_map().folded_ranges().iter().map(|fold| fold.start_line).collect::<Vec<_>>()
+    });
+    for (name, expected) in [("editor::FoldAtLevel_1", vec![0]), ("editor::FoldAtLevel_2", vec![0, 1])] {
+        let action = keymap::resolve_editor_action(name, None).unwrap().unwrap();
+        assert_eq!(action.canonical_id(), name);
+        dispatch(&mut visual, name, None);
+        assert_eq!(folded(cx), expected);
+    }
+    dispatch(&mut visual, "editor::UnfoldAll", None);
+    visual.update(|_, cx| editor.update(cx, |state, cx| state.set_selected_range(34..34, cx)));
+    dispatch(&mut visual, "editor::FoldAtLevel_1", None);
+    assert!(folded(cx).is_empty());
+
+    let word_delete = "editor::DeleteToPreviousWordStart";
+    let defaults = keymap::resolve_editor_action(word_delete, None).unwrap().unwrap();
+    let explicit = json!({"ignore_newlines": false, "ignore_brackets": false});
+    for argument in [json!({}), json!({"ignore_brackets": false}), explicit.clone()] {
+        assert_eq!(keymap::resolve_editor_action(word_delete, Some(&argument)).unwrap(), Ok(defaults));
+    }
+    assert!(matches!(keymap::resolve_editor_action(word_delete, Some(&json!({"ignore_newlines": true}))),
+        Some(Err(BindingReason::Unsupported(reason))) if reason.contains("ignore_newlines")));
+    assert!(matches!(keymap::resolve_editor_action(word_delete, Some(&json!({"ignore_brackets": true}))),
+        Some(Err(BindingReason::Unsupported(reason))) if reason.contains("ignore_brackets")));
+    assert!(matches!(keymap::resolve_editor_action(word_delete, Some(&json!({"ignore_brackets": 0}))),
+        Some(Err(BindingReason::InvalidArgument(_)))));
+
+    for (input, point, expected, caret, argument) in [
+        ("keep\nnext", 5, "keepnext", 4, None),
+        ("keep\r\nnext", 6, "keepnext", 4, Some(explicit.clone())),
+        ("keep  next", 6, "keepnext", 4, Some(explicit.clone())),
+        ("(x) next", 4, "(x)next", 3, None),
+        ("fn(x)];", 7, "fn(x)]", 6, None),
+    ] {
+        visual.update(|window, cx| editor.update(cx, |state, cx| {
+            state.set_value(input, window, cx);
+            state.set_selected_range(point..point, cx);
+        }));
+        dispatch(&mut visual, word_delete, argument);
+        assert_eq!(editor.read_with(cx, |state, _| state.value()), expected);
+        assert_eq!(editor.read_with(cx, |state, _| state.selections()), vec![(caret..caret, false)]);
+    }
+
+    visual.update(|window, cx| editor.update(cx, |state, cx| {
+        state.set_value("abcdef\none two", window, cx);
+        state.set_selections(vec![(2..4, true), (14..14, false)], cx);
+    }));
+    dispatch(&mut visual, word_delete, Some(explicit));
+    assert_eq!(editor.read_with(cx, |state, _| state.value()), "abef\none ");
+    assert_eq!(editor.read_with(cx, |state, _| state.selections()), vec![(2..2, false), (9..9, false)]);
+    dispatch(&mut visual, "editor::Undo", None);
+    assert_eq!(editor.read_with(cx, |state, _| state.value()), "abcdef\none two");
+    assert_eq!(editor.read_with(cx, |state, _| state.selections()), vec![(2..4, true), (14..14, false)]);
 }
 
 #[gpui_kit::test]

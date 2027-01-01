@@ -1,11 +1,20 @@
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use gpui_kit::component::WindowExt;
 use gpui_kit::test::{TestQueryExt, TestWindowExt};
-use gpui_kit::{ElementId, Modifiers, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px};
+use gpui_kit::{
+    ElementId, KeyBindingContextPredicate, Keystroke, Modifiers, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext,
+    point, px,
+};
 
 use super::{Bottom, Mode, tests::{click, command, frame, open}};
 use crate::editor::FileAction;
+use crate::keymaps::{
+    catalog::{ActionSpec, BindingCandidate, BindingIntent, BindingOrigin, SourceId},
+    install::{self, ApplyState, BindingDisposition},
+};
 
 fn wait(visual: &mut VisualTestContext, label: &str, mut ready: impl FnMut(&mut VisualTestContext) -> bool) {
     let deadline = Instant::now() + Duration::from_secs(12);
@@ -68,6 +77,25 @@ fn own_lldb_breakpoint_routes_va_and_source_through_both_workspace_modes(cx: &mu
     let analysis = workspace.read_with(cx, |ws, _| ws.analysis.clone());
     analysis.update(cx, |analysis, _| analysis.set_worker_executable_for_test(worker));
     let mut visual = VisualTestContext::from_window(handle.into(), cx);
+    visual.update(|window, cx| {
+        let candidates: Vec<_> = [
+            ("alt-f6", "debugger::Start", "Workspace"),
+            ("alt-f7", "debugger::Continue", "debugger_stopped"),
+            ("alt-f8", "revers_keymap::ShowMemoryDump", "DebugPanel"),
+            ("alt-f9", "revers_keymap::SaveMemoryDump", "DebugPanel"),
+        ].into_iter().enumerate().map(|(order, (keys, action, context))| {
+            let origin = BindingOrigin { source: SourceId::UserKeymap, section: 0, order, span: 0..0 };
+            BindingCandidate {
+                origin: origin.clone(), keys: keys.into(), context: Some(Arc::from(context)),
+                predicate: Some(Arc::new(KeyBindingContextPredicate::parse(context).unwrap())),
+                use_key_equivalents: false, source_rank: Some(0),
+                intent: BindingIntent::Bind(ActionSpec { name: action.into(), argument: None, origin }),
+            }
+        }).collect();
+        let mut prepared = install::prepare(&candidates, true, cx).unwrap();
+        assert!(prepared.outcomes().iter().all(|outcome| matches!(outcome.outcome, BindingDisposition::Bound { .. })));
+        assert_eq!(install::apply(&mut prepared, window, cx, || Ok(())).unwrap(), ApplyState::Applied);
+    });
     visual.update(|window, cx| workspace.update(cx, |ws, cx| {
         ws.file(&FileAction::Binary(fixture.clone()), window, cx);
     }));
@@ -77,6 +105,9 @@ fn own_lldb_breakpoint_routes_va_and_source_through_both_workspace_modes(cx: &mu
     reveal(&mut visual, "launch");
     assert!(visual.update(|window, _| window.find("launch").visible()));
     assert!(!debug.read_with(cx, |debug, _| debug.running()));
+    visual.simulate_keystrokes("alt-f6");
+    frame(&mut visual);
+    assert!(!debug.read_with(cx, |debug, _| debug.running()), "Imported Start must leave launch for explicit approval");
 
     visual.update(|window, cx| {
         let area = workspace.read(cx).layout().area.clone();
@@ -118,11 +149,24 @@ fn own_lldb_breakpoint_routes_va_and_source_through_both_workspace_modes(cx: &mu
 
     let dump_directory = tempfile::tempdir().unwrap();
     let dump_path = dump_directory.path().join("memory.bin");
+    visual.update(|window, cx| workspace.update(cx, |workspace, cx| workspace.layout().show("Debug", window, cx)));
+    frame(&mut visual);
     reveal(&mut visual, "memory-dump");
-    assert!(visual.update(|window, _| window.try_find("memory-dump-length").is_none()));
-    click(&mut visual, "memory-dump");
-    assert!(visual.update(|window, _| window.try_find("memory-dump-length").is_some()),
-        "Memory Dump did not reveal its range fields");
+    visual.update(|window, cx| {
+        assert!(window.try_find("memory-dump-length").is_none());
+        assert!(workspace.read(cx).layout().panel_focused("Debug", window, cx), "Debug must own Alt+F8");
+        assert!(window.focused_input(cx).is_none() && window.active_dialog(cx).is_none());
+        let stack = window.context_stack();
+        assert!(stack.iter().any(|context| context.contains("DebugPanel")));
+        let keys = [Keystroke::parse("alt-f8").unwrap()];
+        let keymap = cx.key_bindings();
+        let (bindings, _) = keymap.borrow().bindings_for_input(&keys, &stack);
+        assert_eq!(bindings.first().map(|binding| binding.action().name()), Some("revers_keymap::ShowMemoryDump"));
+    });
+    visual.simulate_keystrokes("alt-f8");
+    wait(&mut visual, "Memory Dump range fields", |visual| {
+        visual.update(|window, _| window.try_find("memory-dump-length").is_some())
+    });
     reveal(&mut visual, "memory-dump-length");
     click(&mut visual, "memory-dump-length");
     visual.update(|window, cx| {
@@ -133,7 +177,9 @@ fn own_lldb_breakpoint_routes_va_and_source_through_both_workspace_modes(cx: &mu
     });
     reveal(&mut visual, "save-memory-dump");
     assert!(visual.update(|window, _| window.find("save-memory-dump").disabled() != Some(true)));
-    click(&mut visual, "save-memory-dump");
+    visual.update(|window, cx| workspace.update(cx, |workspace, cx| workspace.layout().show("Debug", window, cx)));
+    frame(&mut visual);
+    visual.simulate_keystrokes("alt-f9");
     assert!(cx.did_prompt_for_new_path(), "{:?}", visual.update(|window, _| {
         window.try_find("memory-dump-result").and_then(|result| result.label().map(str::to_owned))
     }));
@@ -158,6 +204,19 @@ fn own_lldb_breakpoint_routes_va_and_source_through_both_workspace_modes(cx: &mu
     visual.simulate_keystrokes("secondary-shift-2");
     frame(&mut visual);
     assert!(workspace.read_with(cx, |ws, cx| ws.mode == Mode::Ade && ws.debug == debug && ws.debug.read(cx).running()));
+    assert!(visual.update(|window, cx| {
+        window.context_stack().iter().any(|context| context.contains("AgentCompose"))
+            && window.focused_input(cx).is_some_and(|input| input.as_textarea().is_some())
+            && window.active_dialog(cx).is_none()
+    }));
+    visual.simulate_keystrokes("secondary-shift-p");
+    frame(&mut visual);
+    visual.update(|window, cx| {
+        assert!(window.active_dialog(cx).is_none(), "The composer must protect its focus from the palette shortcut");
+        let focus = workspace.read(cx).focus.clone();
+        focus.focus(window, cx);
+    });
+    frame(&mut visual);
     command(&mut visual, "debug");
     reveal(&mut visual, "show-debug-address");
     click(&mut visual, "show-debug-address");
@@ -179,7 +238,11 @@ fn own_lldb_breakpoint_routes_va_and_source_through_both_workspace_modes(cx: &mu
     frame(&mut visual);
     command(&mut visual, "debug");
     reveal(&mut visual, "Continue");
-    click(&mut visual, "Continue");
+    assert!(visual.update(|window, cx| {
+        workspace.read(cx).layout().panel_focused("Debug", window, cx)
+            && window.context_stack().iter().any(|context| context.contains("debugger_stopped"))
+    }), "The imported Continue requires the Debug focus and stopped context");
+    visual.simulate_keystrokes("alt-f7");
     wait(&mut visual, "process exit", |visual| visual.update(|_, cx| !debug.read(cx).running()));
     assert!(visual.update(|window, _| window.try_find("show-debug-address").is_none()
         && window.try_find("Continue").is_none()));

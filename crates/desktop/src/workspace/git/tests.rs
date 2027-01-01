@@ -7,8 +7,10 @@ use git2::{Repository, Signature};
 use super::{GitPanel, PANEL, Preview, Status, repository};
 use super::repository::{Change, Group, MAX_PREVIEW_BYTES, Preview as LoadedPreview, Scan};
 use crate::editor::FileAction;
+use crate::keymaps::{catalog::{ProfileChoice, ZedBase}, install, inventory::Inventory, source::SourceBundle};
 use crate::scoped_files::ScopedRoot;
 use crate::workspace::{Mode, tests::{click, command, frame, open}};
+use gpui_kit::component::WindowExt;
 use gpui_kit::component::diff::DiffSide;
 use gpui_kit::{TestAppContext, VisualTestContext};
 
@@ -162,6 +164,30 @@ fn git_changes_postlogic(cx: &mut TestAppContext) {
     wait(&mut visual, "the first status", |visual| {
         visual.update(|_, cx| matches!(git.read(cx).status, Status::Ready(_)))
     });
+    let profile = Inventory::build(&SourceBundle {
+        user_keymap: Some(r#"[
+            {"context":"GitPanel && (ChangesList || HistoryList) && !GitBranchSelector && !GitRepositorySelector",
+             "bindings":{"f8":"git_panel::FirstEntry","f9":"git_panel::NextEntry","f10":"menu::Confirm",
+                         "f11":"git::StageFile"}}
+        ]"#.into()),
+        ..SourceBundle::default()
+    }, ProfileChoice { base: ZedBase::None, ..ProfileChoice::default() });
+    let expected_key = visual.update(|window, cx| {
+        let panel = git.read(cx);
+        assert!(gpui_kit::Focusable::focus_handle(panel, cx).is_focused(window));
+        let Status::Ready(rows) = &panel.status else { panic!("missing Git rows") };
+        let key = rows.iter().filter_map(|row| match row {
+            super::Row::Change(change) => Some(change.key.clone()),
+            super::Row::Header(_) => None,
+        }).nth(1).unwrap();
+        let mut prepared = install::prepare(&profile.candidates(), true, cx).unwrap();
+        assert!(matches!(prepared.outcomes()[3].outcome, install::BindingDisposition::Unsupported(_)));
+        assert_eq!(install::apply(&mut prepared, window, cx, || Ok(())).unwrap(), install::ApplyState::Applied);
+        key
+    });
+    frame(&mut visual);
+    visual.simulate_keystrokes("f8 f9");
+    assert!(git.read_with(cx, |git, _| git.selected.as_ref() == Some(&expected_key)));
     visual.update(|_, cx| git.update(cx, |git, cx| {
         git.select(staged.clone(), cx);
         git.select(unstaged.clone(), cx);
@@ -173,13 +199,34 @@ fn git_changes_postlogic(cx: &mut TestAppContext) {
         })
     }));
     command(&mut visual, "show ade");
+    frame(&mut visual);
+    assert!(workspace.read_with(cx, |workspace, _| workspace.mode == Mode::Ade));
+    assert!(visual.update(|window, cx| {
+        window.context_stack().iter().any(|context| context.contains("AgentCompose"))
+            && window.focused_input(cx).is_some_and(|input| input.as_textarea().is_some())
+            && window.active_dialog(cx).is_none()
+    }));
+    visual.simulate_keystrokes("secondary-shift-p");
+    frame(&mut visual);
+    visual.update(|window, cx| {
+        assert!(window.active_dialog(cx).is_none());
+        let focus = workspace.read(cx).focus.clone();
+        focus.focus(window, cx);
+    });
+    frame(&mut visual);
     command(&mut visual, "show binary changes");
-    assert!(workspace.read_with(cx, |workspace, cx| workspace.mode == Mode::Ade && workspace.layout().visible("Changes", cx)));
+    assert!(workspace.read_with(cx, |workspace, cx| workspace.layout().visible("Changes", cx)));
     command(&mut visual, "show git changes");
     assert!(workspace.read_with(cx, |workspace, cx| workspace.git == git && workspace.layout().visible(PANEL, cx)));
     assert!(git.read_with(cx, |git, _| git.selected.as_ref() == Some(&unstaged.key)));
+    assert!(visual.update(|window, cx| gpui_kit::Focusable::focus_handle(git.read(cx), cx).is_focused(window)));
 
     let expected = root.join(partial).canonicalize().unwrap();
+    visual.simulate_keystrokes("f10");
+    wait(&mut visual, "the selected source from the imported Git shortcut", |visual| {
+        visual.update(|_, cx| workspace.read(cx).sources.read(cx).path().as_ref() == Some(&expected))
+    });
+    command(&mut visual, "show git changes");
     visual.update(|_, cx| git.update(cx, |git, cx| git.open_source(Some((DiffSide::Modified, 3)), cx)));
     wait(&mut visual, "Source at line 3", |visual| visual.update(|_, cx| {
         let sources = workspace.read(cx).sources.read(cx);

@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-use gpui_kit::{Entity, TestAppContext, VisualTestContext, px, size};
+use gpui_kit::{Entity, Focusable, TestAppContext, VisualTestContext, px, size};
 
 use super::{BashPanel, State};
 use crate::workspace::tests::{bash_panel, click, frame, open};
@@ -21,6 +21,12 @@ fn wait_for(
         }));
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+fn ends_at_bash_prompt(screen: &str) -> bool {
+    screen.lines().map(str::trim).rfind(|line| !line.is_empty()).is_some_and(|line| {
+        line == "#" || line.starts_with("bash-") && (line.ends_with('$') || line.ends_with('#'))
+    })
 }
 
 #[gpui_kit::test]
@@ -66,6 +72,11 @@ fn bash_pty_preserves_unicode_cwd_and_reports_natural_and_forced_exit(cx: &mut T
     cx.simulate_prompt_answer("Cancel");
     frame(&mut visual);
     assert!(panel.read_with(cx, |panel, _| panel.running()));
+    // The terminal view can be running before Bash is ready to read its first command.
+    wait_for(cx, &panel, |panel, cx| {
+        let view = panel.view.as_ref().unwrap().read(cx);
+        ends_at_bash_prompt(&view.terminal().read(cx).get_content())
+    });
     panel.update(cx, |panel, cx| {
         let terminal = panel.view.as_ref().unwrap().read(cx).terminal().clone();
         terminal.update(cx, |terminal, _| terminal.input(
@@ -75,6 +86,40 @@ fn bash_pty_preserves_unicode_cwd_and_reports_natural_and_forced_exit(cx: &mut T
     wait_for(cx, &panel, |panel, cx| {
         panel.view.as_ref().unwrap().read(cx).terminal().read(cx).get_content().contains("REVERS_CWD")
     });
+    visual.update(|window, cx| panel.read(cx).focus_handle(cx).focus(window, cx));
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    {
+        terminal.update(cx, |terminal, _| terminal.input(
+            concat!(
+                "(trap 'printf \"%s%s\\n\" REVERS_ INTERRUPT; exit 130' INT; ",
+                "printf '%s%s\\n' REVERS_ WAIT; read -r -t 12 answer); ",
+                "printf '%s%s %s\\n' REVERS_ RETURN \"$?\"\r",
+            ).as_bytes(),
+        ));
+        wait_for(cx, &panel, |panel, cx| {
+            let view = panel.view.as_ref().unwrap().read(cx);
+            view.terminal().read(cx).get_content().lines().any(|line| line.trim() == "REVERS_WAIT")
+        });
+        frame(&mut visual);
+        visual.simulate_keystrokes("ctrl-c");
+        wait_for(cx, &panel, |panel, cx| {
+            let view = panel.view.as_ref().unwrap().read(cx);
+            let screen = view.terminal().read(cx).get_content();
+            screen.lines().any(|line| line.trim() == "REVERS_INTERRUPT")
+                && screen.lines().any(|line| line.trim() == "REVERS_RETURN 130")
+                && ends_at_bash_prompt(&screen)
+        });
+    }
+    terminal.update(cx, |terminal, cx| {
+        terminal.select_all();
+        cx.notify();
+    });
+    frame(&mut visual);
+    wait_for(cx, &panel, |panel, _| panel.terminal_selected);
+    visual.simulate_keystrokes("secondary-c");
+    frame(&mut visual);
+    assert!(visual.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text())
+        .is_some_and(|text| text.contains("REVERS_CWD"))));
     panel.update(cx, |panel, cx| {
         let terminal = panel.view.as_ref().unwrap().read(cx).terminal().clone();
         terminal.update(cx, |terminal, _| terminal.input(b"exit 23\r".as_slice()));

@@ -3,7 +3,7 @@ mod text;
 
 use std::collections::BTreeMap;
 use std::io::{BufReader, Read};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -11,13 +11,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use anyhow::{Context as _, ensure};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::dialog::DialogId;
-use gpui_kit::component::input::{Enter, Escape, Input, InputEvent, InputState, MoveDown, MoveUp};
+use gpui_kit::component::input::{EditorState, Enter, Escape, Input, InputEvent, InputState, MoveDown, MoveUp};
 use gpui_kit::component::list::{List, ListDelegate, ListItem, ListState};
 use gpui_kit::component::{ActiveTheme, IndexPath, Sizable, WindowExt, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use crate::source::SourceFile;
+use crate::workspace::keymap_actions::{
+    MenuCommand, PickerQueryEdit, SearchCommand, workbench::{self, WorkbenchAction, WorkbenchOperation},
+};
 
 use super::{SourceAction, Sources};
 use scan::{Hit, Mode, Results, SearchRoot, Snapshot, Stamp};
@@ -54,9 +57,101 @@ struct SearchDialog {
     _query: Task<()>,
     _input: Subscription,
     _changes: Subscription,
+    pending_release: Option<FinderRelease>,
+    _query_focus: Subscription,
+    _activation: Subscription,
+}
+
+struct FinderRelease {
+    modifiers: Modifiers,
+    generation: Arc<AtomicBool>,
+    row: IndexPath,
+    path: Arc<Path>,
+}
+
+fn source_search_focused(code: &Entity<EditorState>, window: &mut Window, cx: &mut App) -> bool {
+    if window.active_dialog(cx).is_some() {
+        return false;
+    }
+    let editor = code.read(cx);
+    editor.search_session().open && !editor.is_composing()
+        && (editor.focus_handle(cx).is_focused(window)
+            || window.context_stack().iter().any(|context| context.contains("SearchPanel")))
+        && !workbench::input_is_composing(window, cx)
 }
 
 impl Sources {
+    pub(super) fn buffer_search_action(&mut self, action: &WorkbenchAction, window: &mut Window, cx: &mut Context<Self>) {
+        use WorkbenchOperation::*;
+
+        let Some(tab) = self.tabs.get(self.active) else { cx.propagate(); return };
+        let code = tab.code.clone();
+        if !source_search_focused(&code, window, cx) {
+            cx.propagate();
+            return;
+        }
+        if matches!(action.operation, ReplaceNext | ReplaceAll) {
+            let editor = code.read(cx);
+            if editor.is_replaceable() && editor.search_session().replace_mode
+                && let Some(focus) = window.focused(cx)
+            {
+                let native: &dyn Action = if action.operation == ReplaceNext {
+                    &gpui_kit::component::input::ReplaceNext
+                } else {
+                    &gpui_kit::component::input::ReplaceAll
+                };
+                focus.dispatch_action(native, window, cx);
+                cx.stop_propagation();
+            } else {
+                cx.propagate();
+            }
+            return;
+        }
+        code.update(cx, |editor, cx| match action.operation {
+            DismissSourceSearch => {
+                editor.close_search(cx);
+                editor.focus(window, cx);
+            }
+            FocusSourceEditor => editor.focus(window, cx),
+            ToggleReplace if editor.is_replaceable() => {
+                editor.set_search_replace_mode(!editor.search_session().replace_mode, cx);
+            }
+            ToggleRegex => editor.set_search_regex(!editor.search_session().is_regex(), cx),
+            ToggleWholeWord => editor.set_search_whole_word(!editor.search_session().is_whole_word(), cx),
+            ToggleCaseSensitive => {
+                let search = editor.search_session();
+                editor.set_search_query(search.query.clone(), !search.case_insensitive, cx);
+            }
+            _ => cx.propagate(),
+        });
+    }
+
+    pub(super) fn buffer_match_action(&mut self, action: &SearchCommand, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(self.active) else { cx.propagate(); return };
+        let code = tab.code.clone();
+        if !source_search_focused(&code, window, cx) {
+            cx.propagate();
+            return;
+        }
+        code.update(cx, |editor, cx| match action {
+            SearchCommand::FocusSearch => {
+                let search = editor.search_session();
+                let (query, case, replace) = (search.query.clone(), search.case_insensitive, search.replace_mode);
+                editor.open_search(replace, cx);
+                editor.set_search_query(query, case, cx);
+            }
+            SearchCommand::SelectNextMatch => { editor.next_search_match(cx); }
+            SearchCommand::SelectPreviousMatch => { editor.previous_search_match(cx); }
+            SearchCommand::SelectAllMatches => {
+                let matches = editor.search_session().matcher.matched_ranges();
+                if !matches.is_empty() {
+                    editor.set_selections(matches.iter().cloned().map(|range| (range, false)).collect(), cx);
+                    editor.focus(window, cx);
+                }
+            }
+        });
+    }
+
     pub(crate) fn set_root(&mut self, root: PathBuf, cx: &mut Context<Self>) {
         if self.root != root {
             self.stop_language_server(cx);
@@ -94,9 +189,15 @@ impl Sources {
         self.project_search = Some(list.downgrade());
         let dialog = cx.new(|cx: &mut Context<SearchDialog>| {
             let changes = cx.observe(&list, |_, _, cx| cx.notify());
+            let focus = input.read(cx).focus_handle(cx);
+            let query_focus = cx.on_focus_out(&focus, window, |this, _, _, _| this.pending_release = None);
+            let activation = cx.observe_window_activation(window, |this, window, _| {
+                if !window.is_window_active() { this.pending_release = None; }
+            });
             let subscription = cx.subscribe_in(&input, window, |this, input, event, window, cx| {
                 match event {
                     InputEvent::Change => {
+                        this.pending_release = None;
                         let query = input.read(cx).value();
                         this._query = this.list.update(cx, |state, cx| {
                             state.set_selected_index(None, window, cx);
@@ -106,6 +207,7 @@ impl Sources {
                     InputEvent::PressEnter { .. }
                         if input.read(cx).focus_handle(cx).is_focused(window) && !input.read(cx).is_composing() =>
                     {
+                        this.pending_release = None;
                         this.list.update(cx, |state, cx| state.delegate_mut().confirm(false, window, cx));
                     }
                     _ => {}
@@ -113,7 +215,7 @@ impl Sources {
             });
             SearchDialog {
                 list: list.clone(), input: input.clone(), _query: Task::ready(()), _input: subscription,
-                _changes: changes,
+                _changes: changes, pending_release: None, _query_focus: query_focus, _activation: activation,
             }
         });
         let dialog_list = list.clone();
@@ -358,7 +460,27 @@ impl Render for SearchDialog {
         let search = self.list.read(cx).delegate();
         let status = search.status.clone();
         let binary = search.binary.is_some();
-        v_flex().min_h_0().h(window.viewport_size().height / 2.0).key_context("ProjectSearchBar")
+        let mut owner = KeyContext::default();
+        if search.mode == Mode::Path { owner.add("FileFinder"); }
+        owner.add(SearchCommand::FocusSearch.context());
+        let mut query = KeyContext::default();
+        let mut results = KeyContext::default();
+        for action in [MenuCommand::Confirm, MenuCommand::Cancel, MenuCommand::SelectNext, MenuCommand::SelectPrevious,
+            MenuCommand::SelectFirst, MenuCommand::SelectLast]
+        {
+            query.add(action.context());
+        }
+        if search.mode == Mode::Text {
+            query.add("ProjectSearchBar");
+            results.add("ProjectSearchResults");
+            query.add(SearchCommand::SelectNextMatch.context());
+            query.add(SearchCommand::SelectPreviousMatch.context());
+        } else {
+            query.add("PickerQuery");
+        }
+        v_flex().min_h_0().h(window.viewport_size().height / 2.0).key_context(owner)
+            .on_action(cx.listener(Self::search_action))
+            .on_action(cx.listener(Self::project_search_focus))
             .on_action(cx.listener(|this, _: &Enter, window, cx| {
                 // The query's Input already emitted PressEnter. Keep the parent
                 // dialog from closing before the selected result can open.
@@ -371,11 +493,17 @@ impl Render for SearchDialog {
             .capture_action(cx.listener(|this, _: &MoveDown, window, cx| this.move_selection(true, window, cx)))
             .capture_action(cx.listener(|this, _: &MoveUp, window, cx| this.move_selection(false, window, cx)))
             .capture_action(cx.listener(|this, _: &Escape, window, cx| {
+                this.pending_release = None;
                 this.list.update(cx, |state, cx| state.delegate_mut().cancel(window, cx));
                 cx.stop_propagation();
             }))
-            .child(Input::new(&self.input).aria_label("Project search query"))
-            .child(List::new(&self.list).flex_1().min_h_0())
+            .child(div().key_context(query).on_action(cx.listener(Self::menu_action))
+                .on_action(cx.listener(Self::picker_query_edit))
+                .when(search.mode == Mode::Path, |query| query
+                    .on_action(cx.listener(Self::cycle_file_finder))
+                    .on_modifiers_changed(cx.listener(Self::release_file_finder)))
+                .child(Input::new(&self.input).aria_label("Project search query")))
+            .child(div().key_context(results).flex_1().min_h_0().child(List::new(&self.list).size_full()))
             .when(!status.is_empty(), |view| {
                 view.child(div().id("project-search-status").truncate().aria_label(status.clone()).child(status).test_support())
             })
@@ -385,6 +513,158 @@ impl Render for SearchDialog {
 }
 
 impl SearchDialog {
+    fn active_file_finder_query(&self, window: &mut Window, cx: &mut App) -> bool {
+        let search = self.list.read(cx).delegate();
+        let (mode, dialog, invalidated) = (search.mode, search.dialog, search.invalidated);
+        if mode != Mode::Path || invalidated || dialog.is_none() || window.active_dialog(cx) != dialog {
+            return false;
+        }
+        let input = self.input.read(cx);
+        input.focus_handle(cx).is_focused(window) && input.is_editable() && !input.is_composing()
+    }
+
+    fn cycle_file_finder(&mut self, action: &WorkbenchAction, window: &mut Window, cx: &mut Context<Self>) {
+        let forward = match action.operation {
+            WorkbenchOperation::FileFinderNext => true,
+            WorkbenchOperation::FileFinderPrevious => false,
+            _ => { cx.propagate(); return; }
+        };
+        self.pending_release = None;
+        if !window.is_window_active() || !self.active_file_finder_query(window, cx) {
+            cx.propagate();
+            return;
+        }
+        let modifiers = window.modifiers();
+        let query = self.input.read(cx).value();
+        self.pending_release = self.list.update(cx, |list, cx| {
+            let search = list.delegate();
+            if search.loading || search.opening.is_some() || search.query != *query {
+                return None;
+            }
+            let results = search.results.as_ref()?;
+            let count = results.hits.len();
+            let selected = list.selected_index().filter(|index| index.row < count)?;
+            if count < 2 { return None; }
+            let row = IndexPath::new(if forward { (selected.row + 1) % count }
+                else { selected.row.checked_sub(1).unwrap_or(count - 1) });
+            let release = modifiers.modified().then(|| FinderRelease {
+                modifiers, generation: search.cancel.clone(), row, path: results.hits[row.row].path.clone(),
+            });
+            list.set_selected_index(Some(row), window, cx);
+            list.scroll_to_selected_item(window, cx);
+            cx.notify();
+            release
+        });
+    }
+
+    fn release_file_finder(&mut self, event: &ModifiersChangedEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(release) = self.pending_release.take() else { return };
+        if release.modifiers.is_subset_of(&event.modifiers) || !window.is_window_active()
+            || !self.active_file_finder_query(window, cx)
+        {
+            return;
+        }
+        let query = self.input.read(cx).value();
+        self.list.update(cx, |list, cx| {
+            let search = list.delegate();
+            if !search.loading && search.opening.is_none() && search.query == *query
+                && !release.generation.load(Ordering::Relaxed)
+                && Arc::ptr_eq(&search.cancel, &release.generation) && list.selected_index() == Some(release.row)
+                && search.results.as_ref().and_then(|results| results.hits.get(release.row.row))
+                    .is_some_and(|hit| hit.path == release.path)
+            {
+                list.delegate_mut().confirm(false, window, cx);
+            }
+        });
+    }
+
+    fn picker_query_edit(&mut self, action: &PickerQueryEdit, window: &mut Window, cx: &mut Context<Self>) {
+        let list = self.list.read(cx).delegate();
+        let dialog = list.dialog;
+        if list.mode != Mode::Path || list.invalidated || dialog.is_none() || window.active_dialog(cx) != dialog {
+            cx.propagate();
+            return;
+        }
+        let input = self.input.read(cx);
+        let focus = input.focus_handle(cx);
+        if !focus.is_focused(window) || input.is_composing() || !input.is_editable() {
+            cx.propagate();
+            return;
+        }
+        use gpui_kit::component::input::{Backspace, DeleteToBeginningOfLine, DeleteToPreviousWordStart};
+        let native: &dyn Action = match action {
+            PickerQueryEdit::Backspace => &Backspace,
+            PickerQueryEdit::DeleteToBeginningOfLine => &DeleteToBeginningOfLine,
+            PickerQueryEdit::DeleteToPreviousWordStart => &DeleteToPreviousWordStart,
+        };
+        focus.dispatch_action(native, window, cx);
+        cx.stop_propagation();
+    }
+
+    fn project_search_focus(&mut self, action: &WorkbenchAction, window: &mut Window, cx: &mut Context<Self>) {
+        let search = self.list.read(cx).delegate();
+        let (mode, dialog, invalidated) = (search.mode, search.dialog, search.invalidated);
+        if action.operation != WorkbenchOperation::ToggleProjectSearchFocus || mode != Mode::Text
+            || invalidated || dialog.is_none() || window.active_dialog(cx) != dialog || workbench::input_is_composing(window, cx)
+        {
+            cx.propagate();
+            return;
+        }
+        let query = self.input.read(cx).focus_handle(cx);
+        let results = self.list.read(cx).focus_handle(cx);
+        if query.is_focused(window) && self.list.read(cx).delegate().items_count(0, cx) > 0 {
+            results.focus(window, cx);
+        } else if results.contains_focused(window, cx) {
+            query.focus(window, cx);
+        } else {
+            cx.propagate();
+        }
+    }
+
+    fn menu_action(&mut self, action: &MenuCommand, window: &mut Window, cx: &mut Context<Self>) {
+        let input = self.input.read(cx);
+        if !input.focus_handle(cx).is_focused(window) || input.is_composing() {
+            cx.propagate();
+            return;
+        }
+        self.pending_release = None;
+        match action {
+            MenuCommand::Confirm => self.list.update(cx, |state, cx| state.delegate_mut().confirm(false, window, cx)),
+            MenuCommand::Cancel => self.list.update(cx, |state, cx| state.delegate_mut().cancel(window, cx)),
+            MenuCommand::SelectNext => self.move_selection(true, window, cx),
+            MenuCommand::SelectPrevious => self.move_selection(false, window, cx),
+            MenuCommand::SelectFirst | MenuCommand::SelectLast => {
+                self.list.update(cx, |state, cx| {
+                    let count = state.delegate().items_count(0, cx);
+                    if count > 0 {
+                        let row = if *action == MenuCommand::SelectFirst { 0 } else { count - 1 };
+                        state.set_selected_index(Some(IndexPath::new(row)), window, cx);
+                        state.scroll_to_selected_item(window, cx);
+                    }
+                });
+            }
+            _ => cx.propagate(),
+        }
+    }
+
+    fn search_action(&mut self, action: &SearchCommand, window: &mut Window, cx: &mut Context<Self>) {
+        let search = self.list.read(cx).delegate();
+        let (dialog, mode) = (search.dialog, search.mode);
+        if dialog.is_none() || window.active_dialog(cx) != dialog || workbench::input_is_composing(window, cx) {
+            cx.propagate();
+            return;
+        }
+        match action {
+            SearchCommand::FocusSearch => self.input.update(cx, |input, cx| input.focus(window, cx)),
+            SearchCommand::SelectNextMatch | SearchCommand::SelectPreviousMatch
+                if mode == Mode::Text && self.input.read(cx).focus_handle(cx).is_focused(window) =>
+            {
+                self.move_selection(*action == SearchCommand::SelectNextMatch, window, cx);
+            }
+            _ => cx.propagate(),
+        }
+    }
+
     fn open_binary(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let fallback = self.list.update(cx, |state, cx| {
             let search = state.delegate_mut();
@@ -403,6 +683,7 @@ impl SearchDialog {
         if !self.input.read(cx).focus_handle(cx).is_focused(window) {
             return;
         }
+        self.pending_release = None;
         self.list.update(cx, |state, cx| {
             let count = state.delegate().items_count(0, cx);
             if count > 0 {

@@ -12,6 +12,7 @@ use revers_views::display_path;
 use super::{CloseSource, LanguageServerCommand, NewSource, OpenSource, SaveSource, SourceAction, Sources};
 use super::keymap::{EditorBinding, editor_context, guard_platform_input};
 use crate::settings::EditorPreferences;
+use crate::workspace::keymap_actions::SearchCommand;
 
 fn action(id: &'static str, icon: IconName, label: &'static str) -> Button {
     Button::new(id).ghost().small().size(px(24.)).icon(icon).tooltip(label).accessibility_label(label)
@@ -224,6 +225,7 @@ impl Render for Sources {
             .on_action(cx.listener(|this, _: &CloseSource, w, cx| {
                 if this.focused_editor_is_composing(w, cx) { cx.propagate() } else { this.close(w, cx) }
             }))
+            .on_action(cx.listener(Self::dispatch_tab_action))
             .child(self.path_bar(busy, cx))
             .when_some(self.language_server.status.as_ref(), |panel, status| {
                 panel.child(div().id("source-lsp-status").aria_label(status.clone()).test_support().px_3().text_sm()
@@ -248,13 +250,23 @@ impl Render for Sources {
                 panel.child(div().id("source-run-blocked").px_3().text_sm().child(reason).test_support())
             });
         let Some(tab) = tab else { return panel };
+        let mut source_context = tab.keymap.context(tab.keymap_surface, cx);
+        if tab.code.read(cx).search_session().open {
+            for action in [SearchCommand::FocusSearch, SearchCommand::SelectNextMatch, SearchCommand::SelectPreviousMatch,
+                SearchCommand::SelectAllMatches]
+            {
+                source_context.add(action.context());
+            }
+        }
         let mut editors = h_flex().flex_1().min_h_0()
-            .child(div().relative().flex_1().min_w_0().h_full().pl(px(28.)).key_context(tab.keymap.context(tab.keymap_surface, cx))
+            .child(div().relative().flex_1().min_w_0().h_full().pl(px(28.)).key_context(source_context)
                 .when(tab.keymap.blocks_native_mutations(), |leaf| self.guard_native_editor_mutations(leaf, &tab.code, cx))
                 .capture_key_down(cx.listener(Self::capture_editor_key))
                 .on_action(cx.listener(|this, binding: &EditorBinding, window, cx| {
                     this.dispatch_editor_binding(binding, false, window, cx);
                 }))
+                .on_action(cx.listener(Self::buffer_search_action))
+                .on_action(cx.listener(Self::buffer_match_action))
                 .child(code_view(&tab.code, false, self.preferences, cx))
                 .when(tab.keymap.blocks_native_mutations(), |leaf| {
                     leaf.child(guard_platform_input(&tab.code, tab.block_platform_input.clone()))

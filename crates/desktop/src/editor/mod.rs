@@ -58,6 +58,7 @@ struct Buffer {
     saving: Option<PathBuf>,
     conflict: Option<(SourceFile, Entity<EditorState>)>,
     position: Position,
+    wrap_override: Option<bool>,
     keymap: BufferKeymap,
     keymap_surface: EditorSurface,
     block_platform_input: std::rc::Rc<std::cell::Cell<bool>>,
@@ -164,7 +165,8 @@ impl Sources {
         if before == *preferences && !changed_languages {
             return;
         }
-        let update = |code: &Entity<EditorState>, file: Option<&SourceFile>, window: &mut Window, cx: &mut App| {
+        let update = |code: &Entity<EditorState>, file: Option<&SourceFile>, local_wrap: Option<bool>,
+            window: &mut Window, cx: &mut App| {
             let language = file.filter(|_| changed_languages).and_then(|file| {
                 let new = languages.language_for(&file.path);
                 (self.languages.language_for(&file.path) != new).then_some(new)
@@ -173,7 +175,7 @@ impl Sources {
                 if before.tab_columns != preferences.tab_columns {
                     state.set_tab_size(TabSize { tab_size: preferences.tab_columns, hard_tabs: false }, cx);
                 }
-                if before.soft_wrap != preferences.soft_wrap {
+                if before.soft_wrap != preferences.soft_wrap && local_wrap.is_none() {
                     state.set_soft_wrap(preferences.soft_wrap, window, cx);
                 }
                 if before.line_numbers != preferences.line_numbers {
@@ -185,9 +187,9 @@ impl Sources {
             });
         };
         for tab in &self.tabs {
-            update(&tab.code, tab.base.as_ref(), window, cx);
+            update(&tab.code, tab.base.as_ref(), tab.wrap_override, window, cx);
             if let Some((file, code)) = &tab.conflict {
-                update(code, Some(file), window, cx);
+                update(code, Some(file), None, window, cx);
             }
         }
         self.preferences = *preferences;
@@ -332,7 +334,7 @@ impl Sources {
         let block_platform_input = std::rc::Rc::new(std::cell::Cell::new(keymap.blocks_native_mutations()));
         self.tabs.push(Buffer {
             base: file, code, dirty: false, saving: None, conflict: None, position: Position::new(0, 0),
-            keymap, block_platform_input,
+            keymap, block_platform_input, wrap_override: None,
             keymap_surface: EditorSurface::default(),
             _changes: changes, _position: position, _keymap_edits: keymap_edits,
         });

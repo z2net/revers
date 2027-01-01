@@ -1,11 +1,12 @@
 use crate::panel::{AgentPanel, thread_state_label};
 use crate::thread::Thread;
+use crate::AgentKeyAction;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme, Disableable, Icon, IconName, Selectable, Sizable, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Disableable, Icon, IconName, Selectable, Sizable, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use revers_agents::{Connection, SessionState};
@@ -123,12 +124,42 @@ impl AgentThreads {
         }
     }
 
+    fn key_action(&mut self, action: &AgentKeyAction, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(search) = self.search.as_ref() else { cx.propagate(); return };
+        if window.active_dialog(cx).is_some() || search.read(cx).is_composing() {
+            cx.propagate();
+            return;
+        }
+        let forward = match action {
+            AgentKeyAction::FocusThreadSearch => {
+                search.update(cx, |state, cx| state.focus(window, cx));
+                return;
+            }
+            AgentKeyAction::NextVisibleThread => true,
+            AgentKeyAction::PreviousVisibleThread => false,
+            _ => { cx.propagate(); return }
+        };
+        let query = search.read(cx).value().trim().to_lowercase();
+        let panel = self.panel.read(cx);
+        let visible: Vec<_> = projects(&panel.root, &panel.threads, &query).into_iter()
+            .flat_map(|(_, _, entries)| entries.into_iter().map(|(index, _)| index)).collect();
+        if visible.is_empty() { return }
+        let current = panel.active.and_then(|active| visible.iter().position(|&index| index == active));
+        let index = current.map_or(if forward { 0 } else { visible.len() - 1 }, |current| {
+            if forward { (current + 1) % visible.len() } else { current.checked_sub(1).unwrap_or(visible.len() - 1) }
+        });
+        if self.panel.update(cx, |panel, cx| panel.select_by_shortcut(visible[index], window, cx)) {
+            cx.emit(AgentThreadsAction::ShowAgent);
+        }
+    }
+
     fn toolbar(&self, cx: &Context<Self>) -> Div {
         let search = self.search.as_ref().unwrap();
         let panel = self.panel.read(cx);
         let has_profiles = !panel.profiles.is_empty();
         let threads = cx.entity().downgrade();
-        h_flex().w_full().min_w_0().gap_1().px_2()
+        h_flex().w_full().min_w_0().gap_1().px_2().key_context("AgentThreads")
+                .on_action(cx.listener(Self::key_action))
                 .child(div().flex_1().min_w_0().child(Input::new(search).small().appearance(false)
                     .aria_label("Search threads").cleanable(true)
                     .prefix(Icon::new(IconName::Search).size(px(14.)).text_color(cx.theme().muted_foreground))))
@@ -174,7 +205,8 @@ impl Render for AgentThreads {
         let query = self.search.as_ref().unwrap().read(cx).value().trim().to_lowercase();
         v_flex().size_full().min_h_0().gap_1()
             .when(!self.toolbar_external, |view| view.child(self.toolbar(cx)))
-            .child(div().id("threads-list").flex_1().min_h_0().px_1()
+            .child(div().id("threads-list").flex_1().min_h_0().px_1().key_context("AgentThreads")
+                .on_action(cx.listener(Self::key_action))
                 .child(self.projects(&query, cx)).overflow_y_scrollbar())
     }
 }

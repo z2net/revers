@@ -1,12 +1,12 @@
 use anyhow::{Context as _, Result, ensure};
 use gpui_kit::component::button::ButtonVariants;
-use gpui_kit::component::input::{Escape, Input, InputEvent, InputState, Search};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use revers_api::{Address, ByteSearchDirection};
 
-use crate::{AnalysisPanel, action};
+use crate::{AnalysisPanel, action, keymap::HexShortcut};
 
 use super::{is_hex, locate};
 
@@ -120,61 +120,51 @@ impl AnalysisPanel {
     }
 
     pub(in crate::hex) fn hex_command_scope(&self, cx: &Context<Self>) -> Div {
-        let escape = cx.entity().downgrade();
-        let search = escape.clone();
-        let keys = escape.clone();
-        v_flex()
-            .capture_action(move |_: &Escape, window, cx| {
-                let used = escape.update(cx, |panel, cx| {
-                    if panel.hex.commands.mode.is_some() {
-                        panel.close_hex_mode(window, cx);
-                        return true;
-                    }
-                    false
-                }).unwrap_or(false);
-                if used {
-                    cx.stop_propagation();
-                }
-            })
-            .capture_action(move |_: &Search, window, cx| {
-                let used = search.update(cx, |panel, cx| {
-                    if panel.ready() {
-                        panel.open_hex_find(window, cx);
-                        return true;
-                    }
-                    false
-                }).unwrap_or(false);
-                if used {
-                    cx.stop_propagation();
-                }
-            })
-            .on_key_down(move |event, window, cx| {
-                let key = &event.keystroke;
-                let mods = key.modifiers;
-                if mods.alt || mods.platform || mods.function {
-                    return;
-                }
-                let used = keys.update(cx, |panel, cx| {
-                    match (key.key.as_str(), mods.control, mods.shift) {
-                        ("f", true, false) if panel.ready() => panel.open_hex_find(window, cx),
-                        ("g", true, false) if panel.ready() => panel.open_hex_offset(window, cx),
-                        ("f2", false, false) if panel.hex.focus.is_focused(window) && panel.can_open_hex_edit() =>
-                            panel.open_hex_edit(window, cx),
-                        ("f3", false, shift) if panel.ready() && (panel.hex.focus.is_focused(window)
-                            || panel.hex.commands.mode == Some(Mode::Find)) =>
-                        {
-                            let direction = if shift { ByteSearchDirection::Previous } else { ByteSearchDirection::Next };
-                            panel.repeat_hex_find(direction, window, cx);
-                        }
-                        ("escape", false, false) if panel.hex.commands.mode.is_some() => panel.close_hex_mode(window, cx),
-                        _ => return false,
-                    }
-                    true
-                }).unwrap_or(false);
-                if used {
-                    cx.stop_propagation();
-                }
-            })
+        let mut context = KeyContext::default();
+        if self.hex.commands.mode.is_some() {
+            context.add("HexFieldOpen");
+        }
+        v_flex().key_context(context).on_action(cx.listener(Self::hex_shortcut))
+    }
+
+    fn hex_shortcut(&mut self, command: &HexShortcut, window: &mut Window, cx: &mut Context<Self>) {
+        use HexShortcut::*;
+
+        if !self.ready() || !is_hex(&self.query().kind) || self.keymap_blocked(window, cx) {
+            cx.propagate();
+            return;
+        }
+        let grid = self.hex.focus.is_focused(window);
+        let field = |name| window.context_stack().iter().any(|context| context.contains(name));
+        let find = self.hex.commands.mode == Some(Mode::Find) && field("HexFindInput");
+        let offset = self.hex.commands.mode == Some(Mode::Offset) && field("HexOffsetInput");
+        let edit = self.hex.commands.mode == Some(Mode::Edit) && field("HexEditInput");
+        let key = match command {
+            HexLeft => Some("left"), HexRight => Some("right"), HexUp => Some("up"), HexDown => Some("down"),
+            HexRowStart => Some("home"), HexRowEnd => Some("end"), HexPageUp => Some("pageup"),
+            HexPageDown => Some("pagedown"), _ => None,
+        };
+        if let Some(key) = key {
+            if !grid || !self.move_hex(key, window, cx) {
+                cx.propagate();
+            }
+            return;
+        }
+        match command {
+            HexFind if grid || find || offset || edit => self.open_hex_find(window, cx),
+            HexGoToOffset if grid || find || offset || edit => self.open_hex_offset(window, cx),
+            HexEditBytes if grid && self.can_open_hex_edit() => self.open_hex_edit(window, cx),
+            HexFindNext | HexFindPrevious if grid || find => {
+                self.repeat_hex_find(if *command == HexFindNext { ByteSearchDirection::Next }
+                    else { ByteSearchDirection::Previous }, window, cx);
+            }
+            HexCloseField if self.hex.commands.mode.is_some() && (grid || find || offset || edit) =>
+                self.close_hex_mode(window, cx),
+            HexSubmitOffset if offset => self.go_hex_offset(window, cx),
+            HexPreviewBytes if edit => self.preview_inline_hex(window, cx),
+            HexFindText | HexFindBytes if find => self.select_hex_find_format(*command == HexFindText, window, cx),
+            _ => cx.propagate(),
+        }
     }
 
     pub(in crate::hex) fn hex_commands(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -200,7 +190,7 @@ impl AnalysisPanel {
             || "Use + or - from a selected file-backed byte".to_owned(),
             |base| format!("Use + or - from File:{base:#x}"));
         v_flex().gap_1().min_w_0()
-            .child(h_flex().gap_1().min_w_0().child(div().flex_1().min_w_0().child(
+            .child(h_flex().gap_1().min_w_0().child(div().flex_1().min_w_0().key_context("HexOffsetInput").child(
                 Input::new(&self.hex.commands.offset).id("hex-offset-input").small().aria_label("File offset")))
                 .child(action(&cx.entity(), "hex-go-offset", "Go", self.ready(), Self::go_hex_offset).ghost()))
             .child(div().text_sm().text_color(cx.theme().muted_foreground).child(help))

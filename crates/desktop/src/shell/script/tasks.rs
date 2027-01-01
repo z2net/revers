@@ -10,6 +10,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result, ensure};
+use gpui_kit::component::WindowExt;
 use gpui_kit::component::command::CommandState;
 use gpui_kit::*;
 use revers_environments::{PreparedLaunch, prepare};
@@ -25,10 +26,37 @@ pub(super) use self::catalog::TASK_FILE;
 
 pub(crate) type ReadTaskContext = Rc<dyn Fn(Option<usize>, &App) -> Option<TaskContext>>;
 
+pub(crate) enum TaskSelection {
+    Catalog,
+    Named(String),
+    Repeat,
+    RepeatUnchanged,
+}
+
 #[derive(Clone)]
 struct Identity {
     root: PathBuf,
     label: String,
+    launch: Option<LaunchStamp>,
+}
+
+#[derive(Clone, Copy)]
+struct LaunchStamp {
+    key: [u8; 32],
+    digest: blake3::Hash,
+}
+
+impl LaunchStamp {
+    fn for_local(task: &LocalTask) -> Self {
+        let mut key = [0; 32];
+        key[..16].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
+        key[16..].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
+        Self { key, digest: task.launch_digest(&key) }
+    }
+
+    fn matches(self, request: &Request) -> bool {
+        matches!(request, Request::Local(task) if task.launch_digest(&self.key) == self.digest)
+    }
 }
 
 enum Request {
@@ -123,16 +151,59 @@ impl ScriptOutput {
     }
 
     pub(crate) fn open_project_tasks(
-        &mut self, repeat: bool, read_context: ReadTaskContext, window: &mut Window, cx: &mut Context<Self>,
+        &mut self, selection: TaskSelection, read_context: ReadTaskContext, window: &mut Window, cx: &mut Context<Self>,
     ) {
         if self.running() {
             return;
         }
+        if let TaskSelection::Named(label) = &selection {
+            if self.form.is_some() || self.form_pending {
+                window.push_notification("Close the current Run review before selecting a named task.", cx);
+                return;
+            }
+            match &self.project_tasks.stage {
+                Stage::Loading | Stage::Review(_) => {
+                    window.push_notification("Close the current task review before selecting a named task.", cx);
+                    return;
+                }
+                Stage::Catalog { catalog, .. } => {
+                    if let Some(index) = catalog.entries.iter().position(|entry| &entry.label == label && entry.definition.is_ok()) {
+                        self.project_tasks.read_context = Some(read_context);
+                        self.review_project_task(index, None, window, cx);
+                    } else {
+                        window.push_notification(format!("Project task is unavailable: {label}"), cx);
+                    }
+                    return;
+                }
+                Stage::Idle | Stage::Message(_) => {}
+            }
+        }
+        if matches!(selection, TaskSelection::RepeatUnchanged)
+            && (self.form.is_some() || self.form_pending || matches!(self.project_tasks.stage, Stage::Loading | Stage::Review(_)))
+        {
+            window.push_notification("Close the current Run review before repeating the previous task.", cx);
+            return;
+        }
+        let requested = match selection {
+            TaskSelection::Catalog => None,
+            TaskSelection::Named(label) => Some((label, None)),
+            TaskSelection::Repeat | TaskSelection::RepeatUnchanged => {
+                let Some(last) = self.project_tasks.last.as_ref().filter(|last| last.root == self.root) else { return };
+                let expected = if matches!(selection, TaskSelection::RepeatUnchanged) {
+                    let Some(stamp) = last.launch else {
+                        window.push_notification("The previous isolated launch cannot be compared. Review fresh staging with Repeat Task.", cx);
+                        return;
+                    };
+                    Some(stamp)
+                } else {
+                    None
+                };
+                Some((last.label.clone(), expected))
+            }
+        };
         self.focus_project_task_run(window, cx);
         self.cancel_environment_review(cx);
         self.cancel_task_review(cx);
-        let label = repeat.then(|| self.project_tasks.last.as_ref().filter(|last| last.root == self.root)
-            .map(|last| last.label.clone())).flatten();
         self.project_tasks.read_context = Some(read_context);
         self.project_tasks.stage = Stage::Loading;
         let revision = self.project_tasks.revision;
@@ -152,10 +223,14 @@ impl ScriptOutput {
                     Err(error) => Stage::Message(format!("Cannot read project tasks: {error:#}")),
                 };
                 if let Stage::Catalog { catalog, command } = &this.project_tasks.stage {
-                    if let Some(index) = label.as_ref().and_then(|label| catalog.entries.iter()
-                        .position(|entry| &entry.label == label && entry.definition.is_ok()))
-                    {
-                        this.review_project_task(index, window, cx);
+                    if let Some((label, expected)) = requested.as_ref() {
+                        if let Some(index) = catalog.entries.iter()
+                            .position(|entry| &entry.label == label && entry.definition.is_ok())
+                        {
+                            this.review_project_task(index, *expected, window, cx);
+                        } else {
+                            this.task_message(format!("Project task is unavailable or has changed: {label}"), cx);
+                        }
                     } else {
                         let command = command.clone();
                         let task_owner = cx.weak_entity();
@@ -193,13 +268,15 @@ impl ScriptOutput {
         cx.notify();
     }
 
-    fn review_project_task(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+    fn review_project_task(
+        &mut self, index: usize, expected: Option<LaunchStamp>, window: &mut Window, cx: &mut Context<Self>,
+    ) {
         let Stage::Catalog { catalog, .. } = &self.project_tasks.stage else { return };
         let Some(Ok(definition)) = catalog.entries.get(index).map(|entry| &entry.definition) else { return };
         let definition = definition.clone();
         let Some(context) = self.task_context(&definition, cx) else { return };
         let root = catalog.root.clone();
-        let identity = Identity { root: self.root.clone(), label: definition.label.clone() };
+        let identity = Identity { root: self.root.clone(), label: definition.label.clone(), launch: None };
         let catalog_text = catalog.text.clone();
         let destination = self.destination.clone();
         let revision = self.project_tasks.revision;
@@ -207,6 +284,8 @@ impl ScriptOutput {
         self.project_tasks.stage = Stage::Loading;
         let worker = cx.background_spawn(async move {
             let request = Request::resolve(&root, &definition, destination, context)?;
+            ensure!(expected.is_none_or(|stamp| stamp.matches(&request)),
+                "The task no longer resolves to the previous launch. Use Repeat Task to review its current inputs.");
             Ok::<_, anyhow::Error>(Review { identity, canonical_root: root, definition, catalog_text, request,
                 files: Vec::new(), staged: None })
         });
@@ -334,8 +413,11 @@ impl ScriptOutput {
                     this.task_message(format!("Cannot start this task: {error:#}"), cx);
                     return;
                 }
-                let Stage::Review(review) = std::mem::replace(&mut this.project_tasks.stage, Stage::Idle) else { return };
+                let Stage::Review(mut review) = std::mem::replace(&mut this.project_tasks.stage, Stage::Idle) else { return };
                 this.project_tasks.output_label = Some(review.identity.label.clone());
+                if let Request::Local(task) = &review.request {
+                    review.identity.launch = Some(LaunchStamp::for_local(task));
+                }
                 this.project_tasks.starting = Some(review.identity);
                 match review.request {
                     Request::Local(task) => {
@@ -369,12 +451,42 @@ impl ScriptOutput {
 
     pub(super) fn repeat_project_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.can_repeat_project_task() && let Some(context) = self.project_tasks.read_context.clone() {
-            self.open_project_tasks(true, context, window, cx);
+            self.open_project_tasks(TaskSelection::Repeat, context, window, cx);
         }
     }
 }
 
 impl LocalTask {
+    fn launch_digest(&self, key: &[u8; 32]) -> blake3::Hash {
+        let mut digest = blake3::Hasher::new_keyed(key);
+        let mut field = |value: &[u8]| {
+            digest.update(&(value.len() as u64).to_le_bytes());
+            digest.update(value);
+        };
+        field(self.bash.as_os_str().as_encoded_bytes());
+        field(self.bash_version.as_bytes());
+        field(self.cwd.as_os_str().as_encoded_bytes());
+        field(self.program.as_bytes());
+        field(&(self.args.len() as u64).to_le_bytes());
+        for value in &self.args { field(value.as_bytes()); }
+        field(&(self.inherited.len() as u64).to_le_bytes());
+        for (name, value) in &self.inherited {
+            field(name.as_encoded_bytes());
+            field(value.as_encoded_bytes());
+        }
+        field(&(self.overrides.len() as u64).to_le_bytes());
+        for (name, value) in &self.overrides {
+            field(name.as_bytes());
+            field(value.as_bytes());
+        }
+        field(&(self.variables.len() as u64).to_le_bytes());
+        for (name, value) in &self.variables {
+            field(name.as_bytes());
+            field(value.as_bytes());
+        }
+        digest.finalize()
+    }
+
     fn command(self) -> tokio::process::Command {
         use std::process::Stdio;
 

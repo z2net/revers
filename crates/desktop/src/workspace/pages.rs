@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::scroll::ScrollableElement;
@@ -355,6 +357,78 @@ impl Workspace {
         }
     }
 
+    pub(super) fn pick_files_or_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.page_picker.is_some() || !self.files.read(cx).can_choose_root() {
+            return;
+        }
+        let revision = self.page_revision;
+        let root = self.root.clone();
+        self.page_picker = Some(revision);
+        let picker = cx.prompt_for_paths(PathPromptOptions {
+            files: true, directories: true, multiple: true, prompt: None,
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = match picker.await {
+                Ok(Ok(Some(paths))) if !paths.is_empty() => {
+                    cx.background_executor().spawn(async move { classify_open_paths(paths) }).await.map(Some)
+                }
+                Ok(Err(error)) => Err(error.to_string()),
+                _ => Ok(None),
+            };
+            let current = this.clone();
+            let _ = this.update_in(cx, |workspace, window, cx| {
+                if workspace.page_picker != Some(revision) {
+                    return;
+                }
+                if workspace.closing || workspace.page_revision != revision || workspace.root != root
+                    || window.active_dialog(cx).is_some()
+                {
+                    workspace.page_picker = None;
+                    return;
+                }
+                match result {
+                    Ok(Some(OpenSelection::Folder(folder))) => {
+                        let handle = window.window_handle();
+                        let owner = current.clone();
+                        workspace.files.update(cx, |files, cx| files.open_selected_root(folder, move |cx| {
+                            current.upgrade().is_some_and(|current| {
+                                let workspace = current.read(cx);
+                                workspace.page_picker == Some(revision) && workspace.page_revision == revision
+                                    && workspace.root == root && !workspace.closing
+                            })
+                        }, move |result, cx| {
+                            cx.defer(move |cx| {
+                                let _ = handle.update(cx, |_, window, cx| {
+                                    let _ = owner.update(cx, |workspace, cx| {
+                                        workspace.page_picker = None;
+                                        if workspace.page_revision == revision {
+                                            match result {
+                                                Ok(true) => workspace.return_to_workspace(window, cx),
+                                                Err(error) => window.push_notification(error, cx),
+                                                Ok(false) => {}
+                                            }
+                                        }
+                                    });
+                                });
+                            });
+                        }, cx));
+                    }
+                    Ok(Some(OpenSelection::Files(paths))) => {
+                        workspace.page_picker = None;
+                        workspace.show_source(window, cx);
+                        workspace.sources.update(cx, |sources, cx| sources.open_paths(paths, None, window, cx));
+                    }
+                    outcome => {
+                        workspace.page_picker = None;
+                        if let Err(error) = outcome {
+                            window.push_notification(error, cx);
+                        }
+                    }
+                }
+            });
+        }).detach();
+    }
+
     fn finish_page_picker(&mut self, revision: u64, result: Result<bool, String>, cx: &mut Context<Self>) -> bool {
         if self.page_picker != Some(revision) {
             return false;
@@ -369,4 +443,26 @@ impl Workspace {
         });
         current && matches!(result, Ok(true))
     }
+}
+
+enum OpenSelection {
+    Folder(PathBuf),
+    Files(Vec<PathBuf>),
+}
+
+fn classify_open_paths(paths: Vec<PathBuf>) -> Result<OpenSelection, String> {
+    for path in &paths {
+        let kind = std::fs::metadata(path).map_err(|error| format!("Cannot open the selected path: {error}"))?;
+        if kind.is_dir() {
+            return if paths.len() == 1 {
+                Ok(OpenSelection::Folder(path.clone()))
+            } else {
+                Err("Choose one project folder or select only files.".into())
+            };
+        }
+        if !kind.is_file() {
+            return Err("Select a regular file or project folder.".into());
+        }
+    }
+    Ok(OpenSelection::Files(paths))
 }

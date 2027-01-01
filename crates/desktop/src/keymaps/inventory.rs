@@ -31,7 +31,7 @@ pub(crate) struct InventoryRow {
     pub context: Option<Arc<str>>,
     pub candidate: Option<BindingCandidate>,
     pub disposition: RowDisposition,
-    layer: Option<usize>,
+    pub layer: Option<usize>,
 }
 
 pub(crate) enum RowDisposition {
@@ -117,6 +117,16 @@ impl Document<'_> {
             _ => anyhow::bail!("Expected an action name or [name, argument]"),
         };
         ensure!(!name.trim().is_empty(), "Action name is empty");
+        if name == "zed::Unbind" {
+            ensure!(!unbind, "A targeted unbind cannot target another unbind");
+            let target = argument.as_ref().and_then(serde_json::Value::as_str)
+                .context("zed::Unbind requires a single action name string")?;
+            ensure!(!target.trim().is_empty(), "Unbind target action name is empty");
+            ensure!(target != "zed::Unbind", "A targeted unbind cannot target another unbind");
+            return Ok(BindingIntent::Unbind(ActionSpec {
+                name: target.to_owned(), argument: None, origin: origin.clone(),
+            }));
+        }
         let action = ActionSpec { name, argument, origin: origin.clone() };
         Ok(if unbind { BindingIntent::Unbind(action) } else { BindingIntent::Bind(action) })
     }
@@ -187,7 +197,7 @@ fn parse_file(id: SourceId, layer: Option<usize>, rank: Option<u32>, text: &str,
                     row.candidate = intent.ok().map(|intent| BindingCandidate { origin: row.origin.clone(), keys: keys.into(),
                         context: row.context.clone().filter(|context| !context.trim().is_empty()),
                         predicate: predicate.clone(), use_key_equivalents,
-                        source_rank: rank, intent });
+                        source_rank: document.rank, intent });
                     rows.push(row);
                 }
             }

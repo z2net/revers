@@ -51,7 +51,10 @@ pub(super) async fn execute(
         return Ok("Stopped before launch".into());
     }
     let bash = revers_bash::resolve_with(program)?;
-    let command = script_command(&file, &bash.path)?;
+    let mut command = script_command(&file, &bash.path)?;
+    if let Some(path) = bash.bundled_child_path(std::env::var_os("PATH").as_deref())? {
+        command.env("PATH", path);
+    }
     file.check_saved_version()?;
     execute_command(command, stop, output, progress).await
 }

@@ -3,13 +3,14 @@ use std::path::{Path, PathBuf};
 
 use gpui_kit::base::actions::{Confirm, SelectDown, SelectLeft, SelectRight, SelectUp};
 use gpui_kit::component::list::ListItem;
-use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem, ShowContextMenu};
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme, Icon, IconName, Selectable, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Icon, IconName, Selectable, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use crate::source::directory;
+use crate::workspace::keymap_actions::{MenuCommand, workbench::{WorkbenchAction, WorkbenchOperation}};
 
 pub enum FileAction {
     Source(PathBuf),
@@ -18,6 +19,7 @@ pub enum FileAction {
 }
 
 type FolderResult = Box<dyn FnOnce(Result<bool, String>, &mut App)>;
+type FolderGuard = Box<dyn FnOnce(&App) -> bool>;
 
 struct Entry {
     path: PathBuf,
@@ -67,7 +69,7 @@ impl Files {
             focus: cx.focus_handle(), scroll: UniformListScrollHandle::default(), status: String::new(),
             choosing_root: None, picker: None,
         };
-        files.open_root(root, None, cx);
+        files.open_root(root, None, None, cx);
         files
     }
 
@@ -78,13 +80,14 @@ impl Files {
         }
     }
 
-    fn open_root(&mut self, root: PathBuf, done: Option<FolderResult>, cx: &mut Context<Self>) {
+    fn open_root(&mut self, root: PathBuf, done: Option<FolderResult>, current: Option<FolderGuard>, cx: &mut Context<Self>) {
         let listing = cx.background_spawn(async move { read_folder(&root) });
         self.choosing_root = Some(cx.spawn(async move |this, cx| {
             let result = listing.await;
             let _ = this.update(cx, |this, cx| {
                 this.choosing_root = None;
                 let result = match result {
+                    _ if current.is_some_and(|current| !current(cx)) => Ok(false),
                     Ok((root, entries)) => {
                         this.loading.clear();
                         this.contents.clear();
@@ -247,6 +250,59 @@ impl Files {
         }
     }
 
+    fn file_action(&mut self, action: &WorkbenchAction, window: &mut Window, cx: &mut Context<Self>) {
+        use WorkbenchOperation::*;
+
+        if !self.focus.is_focused(window) || window.active_dialog(cx).is_some() {
+            cx.propagate();
+            return;
+        }
+        match action.operation {
+            NextFile => self.menu_action(&MenuCommand::SelectNext, window, cx),
+            PreviousFile => self.menu_action(&MenuCommand::SelectPrevious, window, cx),
+            ParentFile => self.menu_action(&MenuCommand::SelectParent, window, cx),
+            OpenFilesContextMenu => self.focus.dispatch_action(&ShowContextMenu, window, cx),
+            OpenFile => {
+                if let Some(index) = self.selection() { self.activate(index, cx); }
+            }
+            ExpandFile | CollapseFile => {
+                if let Some(entry) = self.selection().and_then(|index| self.entry(index)).filter(|entry| entry.folder) {
+                    self.expand(entry.path.clone(), action.operation == ExpandFile, cx);
+                }
+            }
+            _ => cx.propagate(),
+        }
+    }
+
+    fn menu_action(&mut self, action: &MenuCommand, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.focus.is_focused(window) || window.active_dialog(cx).is_some() {
+            cx.propagate();
+            return;
+        }
+        match action {
+            MenuCommand::Confirm => self.activate(self.selection().unwrap_or(0), cx),
+            MenuCommand::SelectNext => self.move_vertically(true, cx),
+            MenuCommand::SelectPrevious => self.move_vertically(false, cx),
+            MenuCommand::SelectFirst => self.select(0, cx),
+            MenuCommand::SelectLast => self.select(self.visible.len(), cx),
+            MenuCommand::SelectParent | MenuCommand::SelectChild => {
+                let Some(index) = self.selection() else {
+                    if *action == MenuCommand::SelectParent { self.select(0, cx); }
+                    return;
+                };
+                let depth = self.depth(index);
+                let next = if *action == MenuCommand::SelectParent {
+                    (0..index).rfind(|&item| self.depth(item) < depth)
+                } else {
+                    let next = index + 1;
+                    (next <= self.visible.len() && self.depth(next) > depth).then_some(next)
+                };
+                if let Some(next) = next { self.select(next, cx); }
+            }
+            _ => cx.propagate(),
+        }
+    }
+
     pub fn choose(&mut self, cx: &mut Context<Self>) {
         self.choose_root(None, cx);
     }
@@ -257,8 +313,23 @@ impl Files {
         self.choose_root(Some(Box::new(done)), cx);
     }
 
+    pub(crate) fn can_choose_root(&self) -> bool {
+        self.picker.is_none() && self.choosing_root.is_none()
+    }
+
+    pub(crate) fn open_selected_root(
+        &mut self, root: PathBuf, current: impl FnOnce(&App) -> bool + 'static,
+        done: impl FnOnce(Result<bool, String>, &mut App) + 'static, cx: &mut Context<Self>,
+    ) {
+        if self.can_choose_root() {
+            self.open_root(root, Some(Box::new(done)), Some(Box::new(current)), cx);
+        } else {
+            done(Err("Wait for the current folder selection to finish.".into()), cx);
+        }
+    }
+
     fn choose_root(&mut self, done: Option<FolderResult>, cx: &mut Context<Self>) {
-        if self.picker.is_some() || self.choosing_root.is_some() {
+        if !self.can_choose_root() {
             let message = "Wait for the current folder selection to finish.".to_string();
             if let Some(done) = done {
                 done(Err(message), cx);
@@ -278,7 +349,7 @@ impl Files {
                 let result = match result {
                     Ok(Ok(Some(paths))) => {
                         if let Some(path) = paths.into_iter().next() {
-                            this.open_root(path, done, cx);
+                            this.open_root(path, done, None, cx);
                             return;
                         }
                         Ok(false)
@@ -355,9 +426,18 @@ impl Render for Files {
                 ).context_menu(move |menu, _, _| Self::menu(menu, Some((path.clone(), folder)), weak.clone())))
             }).collect::<Vec<_>>(),
         )).track_scroll(&self.scroll).flex_1().min_h_0();
-        let selected = self.selection().and_then(|index| self.entry(index)).map(|entry| (entry.path.clone(), entry.folder));
         let weak = cx.weak_entity();
-        v_flex().id("files").size_full().min_w_0().track_focus(&self.focus).key_context("ProjectFiles")
+        let mut context = KeyContext::default();
+        context.add("ProjectFiles");
+        context.add("not_editing");
+        for action in [MenuCommand::Confirm, MenuCommand::SelectNext, MenuCommand::SelectPrevious, MenuCommand::SelectFirst,
+            MenuCommand::SelectLast, MenuCommand::SelectParent, MenuCommand::SelectChild]
+        {
+            context.add(action.context());
+        }
+        v_flex().id("files").size_full().min_w_0().track_focus(&self.focus).key_context(context)
+            .on_action(cx.listener(Self::file_action))
+            .on_action(cx.listener(Self::menu_action))
             .on_action(cx.listener(|this, _: &SelectUp, _, cx| this.move_vertically(false, cx)))
             .on_action(cx.listener(|this, _: &SelectDown, _, cx| this.move_vertically(true, cx)))
             .on_action(cx.listener(|this, _: &SelectLeft, _, cx| this.move_horizontally(false, cx)))
@@ -367,6 +447,12 @@ impl Render for Files {
             }))
             .when(!self.status.is_empty(), |panel| panel.child(div().px_2().text_sm().child(self.status.clone())))
             .child(tree)
-            .context_menu(move |menu, _, _| Self::menu(menu, selected.clone(), weak.clone()))
+            .context_menu(move |menu, _, cx| {
+                let Some(files) = weak.upgrade() else { return menu };
+                let files = files.read(cx);
+                let selected = files.selection().and_then(|index| files.entry(index))
+                    .map(|entry| (entry.path.clone(), entry.folder));
+                Self::menu(menu, selected, weak.clone())
+            })
     }
 }

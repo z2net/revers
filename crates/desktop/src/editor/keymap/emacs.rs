@@ -38,7 +38,11 @@ impl BufferKeymap {
         if self.mode != Mode::Emacs && !matches!(action, EmacsAction::Paragraph { .. }) {
             return Ok(false);
         }
-        let selection = edit.editor.selections().remove(0);
+        let mut selections = edit.editor.selections();
+        if action == EmacsAction::KillLine && selections.len() != 1 {
+            return Err("The local kill ring cannot preserve separate regions from multiple selections.");
+        }
+        let selection = selections.remove(0);
         let point = head(&selection);
         if action != EmacsAction::KillLine { self.last_kill_at = None }
         match action {
@@ -61,18 +65,23 @@ impl BufferKeymap {
             }
             EmacsAction::KillLine => {
                 let text = edit.editor.text();
-                let end = line_content(text, row(text, point)).end;
-                let end = if end > point { end } else { grapheme(text, point, true) };
-                if end == point { return Ok(true) }
-                let append = self.last_kill_at == Some(point);
+                let can_append = selection.0.is_empty();
+                let range = if can_append {
+                    let end = line_content(text, row(text, point)).end;
+                    point..if end > point { end } else { grapheme(text, point, true) }
+                } else {
+                    selection.0
+                };
+                if range.is_empty() { return Ok(true) }
+                let append = can_append && self.last_kill_at == Some(range.start);
                 let existing = if append { edit.registers.emacs_kill.len() } else { 0 };
-                let total = existing.checked_add(end - point).filter(|length| *length <= EFFECT_LIMIT).ok_or(EFFECT_ERROR)?;
+                let total = existing.checked_add(range.len()).filter(|length| *length <= EFFECT_LIMIT).ok_or(EFFECT_ERROR)?;
                 let mut killed = String::with_capacity(total);
                 if append { killed.push_str(&edit.registers.emacs_kill) }
-                killed.extend(text.slice(point..end).chars());
-                edit.editor.replace_ranges([(point..end, "")], edit.window, edit.cx);
+                killed.extend(text.slice(range.clone()).chars());
+                self.last_kill_at = can_append.then_some(range.start);
+                edit.editor.replace_ranges([(range, "")], edit.window, edit.cx);
                 edit.registers.emacs_kill = killed;
-                self.last_kill_at = Some(point);
                 self.emacs_mark = None;
             }
             EmacsAction::Yank => {

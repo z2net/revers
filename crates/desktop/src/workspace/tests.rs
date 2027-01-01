@@ -379,6 +379,9 @@ fn shared_document_tabs_keep_text_order_selection_and_the_open_image(cx: &mut Te
 #[gpui_kit::test]
 #[ignore = "requires REVERS_ACCEPTANCE_EXE from cargo test -p revers --test worker"]
 fn analysis_actions_share_one_snapshot_and_missing_adapter_does_not_replace_it(cx: &mut TestAppContext) {
+    use gpui_kit::component::WindowExt;
+    use crate::keymaps::{catalog::{ProfileChoice, ZedBase}, install, inventory::Inventory, source::SourceBundle};
+
     let executable = PathBuf::from(std::env::var_os("REVERS_ACCEPTANCE_EXE").unwrap());
     assert!(executable.is_absolute() && executable.is_file());
     let folder = tempfile::tempdir().unwrap();
@@ -403,6 +406,54 @@ fn analysis_actions_share_one_snapshot_and_missing_adapter_does_not_replace_it(c
     let open_hex = visual.update(|window, _| window.find_by_label("Open in Hex").bounds().center());
     visual.simulate_click(open_hex, Modifiers::none());
     wait_for_image(&analysis, &image, &mut visual);
+    let profile = Inventory::build(&SourceBundle {
+        user_keymap: Some(r#"[
+            {"context":"Hex", "bindings":{"left":null,"right":"revers_keymap::HexLeft","f6":"revers_keymap::HexGoToOffset"}},
+            {"context":"HexOffsetInput", "bindings":{"f7":"revers_keymap::HexSubmitOffset"}},
+            {"context":"NavigatePanel", "bindings":{"f8":"revers_keymap::AnalysisBack"}},
+            {"context":"AnalysisPanel", "bindings":{"f10":"revers_keymap::AnalysisExportOriginal"}}
+        ]"#.into()),
+        ..SourceBundle::default()
+    }, ProfileChoice { base: ZedBase::None, ..ProfileChoice::default() });
+    visual.update(|window, cx| {
+        let mut prepared = install::prepare(&profile.candidates(), true, cx).unwrap();
+        assert!(prepared.outcomes().iter().all(|row| matches!(row.outcome,
+            install::BindingDisposition::Bound { .. } | install::BindingDisposition::Null)));
+        assert_eq!(install::apply(&mut prepared, window, cx, || Ok(())).unwrap(), install::ApplyState::Applied);
+    });
+    let selected = |visual: &mut VisualTestContext| visual.update(|window, _| {
+        window.find_all_by_role(gpui_kit::Role::GridCell).into_iter().find(|cell| cell.selected() == Some(true))
+            .and_then(|cell| cell.label().map(str::to_owned))
+    });
+    click(&mut visual, ("hex-byte", 1_usize));
+    let second = selected(&mut visual).unwrap();
+    visual.simulate_keystrokes("left");
+    frame(&mut visual);
+    assert_eq!(selected(&mut visual), Some(second.clone()));
+    visual.simulate_keystrokes("right");
+    frame(&mut visual);
+    let first = selected(&mut visual).unwrap();
+    assert_ne!(first, second);
+    visual.simulate_keystrokes("f6");
+    frame(&mut visual);
+    visual.simulate_input("1");
+    assert_eq!(visual.update(|window, _| window.find("hex-offset-input").value().map(str::to_owned)), Some("1".into()));
+    visual.simulate_keystrokes("f7");
+    frame(&mut visual);
+    assert_eq!(selected(&mut visual), Some(second));
+    visual.update(|window, cx| workspace.update(cx, |workspace, cx| workspace.layout().show("Navigate", window, cx)));
+    frame(&mut visual);
+    visual.simulate_keystrokes("f8");
+    frame(&mut visual);
+    assert_eq!(selected(&mut visual), Some(first));
+    visual.update(|window, cx| workspace.update(cx, |workspace, cx| workspace.show_analysis(window, cx)));
+    frame(&mut visual);
+    visual.simulate_keystrokes("f10");
+    assert!(cx.did_prompt_for_new_path());
+    cx.simulate_new_path_selection(|_| None);
+    frame(&mut visual);
+    assert_eq!(std::fs::read(&image).unwrap(), [0x90, 0xc3]);
+
     let copy = folder.path().join("exported.bin");
     let closed = std::rc::Rc::new(std::cell::Cell::new(false));
     let checked = closed.clone();
@@ -430,14 +481,27 @@ fn analysis_actions_share_one_snapshot_and_missing_adapter_does_not_replace_it(c
     frame(&mut visual);
     click(&mut visual, "attach-analysis");
     assert!(workspace.read_with(cx, |ws, cx| ws.mode == Mode::Ade && ws.agents.read(cx).dirty(cx)));
-    command(&mut visual, "analysis");
+    assert!(visual.update(|window, cx| {
+        window.context_stack().iter().any(|context| context.contains("AgentCompose"))
+            && window.focused_input(cx).is_some_and(|input| input.as_textarea().is_some())
+            && window.active_dialog(cx).is_none()
+    }));
+    visual.simulate_keystrokes("secondary-shift-p");
+    frame(&mut visual);
+    visual.update(|window, cx| {
+        assert!(window.active_dialog(cx).is_none());
+        let focus = workspace.read(cx).focus.clone();
+        focus.focus(window, cx);
+    });
+    frame(&mut visual);
+    command(&mut visual, "show analysis");
     assert!(visual.update(|window, _| window.find("attach-analysis").visible()));
     analysis.update(cx, |_, cx| cx.emit(AnalysisAction::OpenSource(SourceLocation {
         path: source.clone(), line: 2,
     })));
     frame(&mut visual);
     assert_eq!(workspace.read_with(cx, |ws, cx| ws.sources.read(cx).path()), Some(source.canonicalize().unwrap()));
-    command(&mut visual, "program");
+    command(&mut visual, "use analysis program in debug");
     visual.update(|window, cx| {
         let area = workspace.read(cx).layout().area.clone();
         area.update(cx, |area, cx| area.set_dock_size(super::Bottom, px(330.), window, cx));
@@ -453,12 +517,24 @@ fn analysis_actions_share_one_snapshot_and_missing_adapter_does_not_replace_it(c
     frame(&mut visual);
     assert!(workspace.read_with(cx, |ws, cx| !ws.debug.read(cx).running()));
     assert_eq!(analysis.read_with(cx, |analysis, _| analysis.path()), Some(image));
-    command(&mut visual, "analysis");
+    visual.update(|window, cx| {
+        assert!(window.active_dialog(cx).is_none());
+        if window.context_stack().iter().any(|context| context.contains("DebugPanel"))
+            && window.focused_input(cx).is_some()
+        {
+            let focus = workspace.read(cx).focus.clone();
+            focus.focus(window, cx);
+        }
+    });
+    frame(&mut visual);
+    command(&mut visual, "show analysis");
     assert!(visual.update(|window, _| window.find("attach-analysis").visible()));
 }
 
 #[gpui_kit::test]
 fn keyboard_save_and_mode_switch_share_editor_and_preserve_layout(cx: &mut TestAppContext) {
+    use crate::keymaps::{catalog::{ProfileChoice, ZedBase}, install, inventory::Inventory, source::SourceBundle};
+
     let folder = tempfile::tempdir().unwrap();
     let source = folder.path().join("исходник с пробелами.rs");
     std::fs::write(&source, "let first = 1;\n").unwrap();
@@ -488,7 +564,17 @@ fn keyboard_save_and_mode_switch_share_editor_and_preserve_layout(cx: &mut TestA
         workspace.mode == Mode::Ide && !workspace.layout().area.read(cx).is_dock_open(Right)
             && workspace.sources.read(cx).text(cx).as_ref() == Some(&edited)
     }));
-    visual.simulate_keystrokes("secondary-s");
+    let profile = Inventory::build(&SourceBundle {
+        user_keymap: Some(r#"[{"context":"Workspace","bindings":{"f8":"workspace::SaveWithoutFormat"}}]"#.into()),
+        ..SourceBundle::default()
+    }, ProfileChoice { base: ZedBase::None, ..ProfileChoice::default() });
+    visual.update(|window, cx| {
+        let mut prepared = install::prepare(&profile.candidates(), true, cx).unwrap();
+        assert!(matches!(prepared.outcomes()[0].outcome, install::BindingDisposition::Bound { .. }));
+        assert_eq!(install::apply(&mut prepared, window, cx, || Ok(())).unwrap(), install::ApplyState::Applied);
+    });
+    frame(&mut visual);
+    visual.simulate_keystrokes("f8");
     cx.run_until_parked();
     assert_eq!(std::fs::read_to_string(source).unwrap(), edited.as_str());
 }

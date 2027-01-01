@@ -215,7 +215,7 @@ struct Session {
     limits: Limits,
     root: PathBuf,
     cwd: PathBuf,
-    bash: Option<PathBuf>,
+    bash: Option<revers_bash::Bash>,
     reload: Option<String>,
     input: protocol::Reader<BufReader<ChildStdout>>,
     output: ChildStdin,
@@ -252,8 +252,8 @@ async fn run_child(
     let root = cwd.canonicalize().context("Resolve ACP working directory")?;
     ensure!(root.is_dir(), "ACP working directory is not a directory");
     let bash = if profile.terminal && profile.limits.terminals > 0 {
-        match revers_bash::resolve() {
-            Ok(path) => Some(path),
+        match revers_bash::resolve_with(None) {
+            Ok(bash) => Some(bash),
             Err(error) => {
                 events.send(Event::Error(format!("Bash access unavailable: {error:#}"))).await?;
                 None

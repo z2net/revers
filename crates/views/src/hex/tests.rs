@@ -30,6 +30,7 @@ fn find_offset_edit_and_export_in_a_narrow_hex_panel(cx: &mut TestAppContext) {
     let image_path = image.canonicalize().unwrap();
     cx.update(|cx| {
         gpui_kit::init(cx);
+        cx.bind_keys(crate::keymap::hex_default_bindings());
         cx.set_reduce_motion(true);
     });
     let mut panel = None;

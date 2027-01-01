@@ -33,12 +33,36 @@ impl EditorBinding {
         matches!(self.operation, Operation::Modal(_))
     }
 
+    pub(crate) fn available_in_comparison(self) -> bool {
+        match self.operation {
+            Operation::Command(command) => command.available_in_comparison(),
+            Operation::Native(native) => native.is_navigation(),
+            Operation::LineBoundary { .. } | Operation::SplitSelection { .. } | Operation::Fold(_) | Operation::UnfoldAll => true,
+            Operation::Modal(_) | Operation::Emacs(_) | Operation::DeleteLineBoundary(_) | Operation::ToggleSoftWrap
+            | Operation::NewlineAdjacent { .. } | Operation::ToggleComments { .. } | Operation::DeletePreviousWord => false,
+        }
+    }
+
+    pub(crate) fn is_synchronous_source_sequence_step(self) -> bool {
+        use EditorCommand::*;
+        match self.operation {
+            Operation::Command(command) => matches!(command, Cut | Copy | Paste | SelectAll | Undo | Redo
+                | DuplicateLinesUp | DuplicateLinesDown | MoveLinesUp | MoveLinesDown | ToggleComments),
+            Operation::Native(native) => !matches!(native, Native::CharacterPalette | Native::Escape),
+            Operation::LineBoundary { .. } | Operation::DeleteLineBoundary(_) | Operation::SplitSelection { .. }
+            | Operation::NewlineAdjacent { .. } | Operation::ToggleComments { .. } | Operation::DeletePreviousWord => true,
+            Operation::Modal(_) | Operation::Emacs(_) | Operation::Fold(_) | Operation::UnfoldAll | Operation::ToggleSoftWrap => false,
+        }
+    }
+
     pub(crate) fn is_native_edit(self) -> bool {
         use EditorCommand::*;
         match self.operation {
             Operation::Command(command) => matches!(command, Cut | Paste | Undo | Redo | DuplicateLinesUp
                 | DuplicateLinesDown | MoveLinesUp | MoveLinesDown | ToggleComments),
             Operation::Native(native) => native.is_edit(),
+            Operation::DeleteLineBoundary(_) | Operation::NewlineAdjacent { .. }
+            | Operation::ToggleComments { .. } | Operation::DeletePreviousWord => true,
             _ => false,
         }
     }
@@ -73,7 +97,14 @@ pub(super) enum Operation {
     Modal(ModalAction),
     Emacs(EmacsAction),
     LineBoundary { boundary: LineBoundary, extend: bool, soft_wraps: bool },
-    SplitSelection,
+    DeleteLineBoundary(LineBoundary),
+    DeletePreviousWord,
+    SplitSelection { keep_selections: bool },
+    ToggleSoftWrap,
+    NewlineAdjacent { above: bool },
+    ToggleComments { advance_downwards: bool, ignore_indent: bool, comment_empty_lines: bool },
+    Fold(Option<u32>),
+    UnfoldAll,
 }
 
 macro_rules! native_actions {
@@ -113,9 +144,6 @@ native_actions! {
     Backspace => Backspace,
     Delete => Delete,
     DeleteLine => DeleteLine,
-    DeleteLineStart => DeleteToBeginningOfLine,
-    DeleteLineEnd => DeleteToEndOfLine,
-    DeletePreviousWord => DeleteToPreviousWordStart,
     DeleteNextWord => DeleteToNextWordEnd,
     Indent => Indent,
     Outdent => Outdent,
@@ -127,9 +155,16 @@ native_actions! {
 }
 
 impl Native {
+    pub(super) fn is_navigation(self) -> bool {
+        use Native::*;
+        matches!(self, Left | Right | Up | Down | DocumentStart | DocumentEnd | PageUp | PageDown | PreviousWord
+            | NextWord | SelectDocumentStart | SelectDocumentEnd | SelectPreviousWord | SelectNextWord
+            | SelectAllMatches | SelectNext | SelectLeft | SelectRight | SelectUp | SelectDown)
+    }
+
     fn is_edit(self) -> bool {
-        matches!(self, Self::Delete | Self::Backspace | Self::DeleteLine | Self::DeleteLineStart | Self::DeleteLineEnd
-            | Self::DeletePreviousWord | Self::DeleteNextWord | Self::Indent | Self::Outdent | Self::Tab
+        matches!(self, Self::Delete | Self::Backspace | Self::DeleteLine
+            | Self::DeleteNextWord | Self::Indent | Self::Outdent | Self::Tab
             | Self::Backtab | Self::Newline)
     }
 }
@@ -164,6 +199,41 @@ pub(crate) fn editor_command_action(command: EditorCommand) -> Option<Box<dyn Ac
 pub(crate) fn resolve_editor_action(name: &str, argument: Option<&Value>) -> Option<Result<EditorBinding, BindingReason>> {
     use EditorCommand::*;
 
+    if name == "editor::ToggleComments" {
+        return Some(flags(argument, [("advance_downwards", false), ("ignore_indent", false), ("comment_empty_lines", true)])
+            .map(|[advance_downwards, ignore_indent, comment_empty_lines]| EditorBinding {
+                id: "editor::ToggleComments",
+                operation: Operation::ToggleComments { advance_downwards, ignore_indent, comment_empty_lines },
+            }));
+    }
+
+    const FOLD_LEVELS: [&str; 9] = [
+        "editor::FoldAtLevel_1", "editor::FoldAtLevel_2", "editor::FoldAtLevel_3", "editor::FoldAtLevel_4",
+        "editor::FoldAtLevel_5", "editor::FoldAtLevel_6", "editor::FoldAtLevel_7", "editor::FoldAtLevel_8",
+        "editor::FoldAtLevel_9",
+    ];
+    if let Some((index, &id)) = FOLD_LEVELS.iter().enumerate().find(|(_, id)| **id == name) {
+        return Some(no_options(argument).map(|()| EditorBinding {
+            id, operation: Operation::Fold(Some(index as u32 + 1)),
+        }));
+    }
+
+    let fold = match name {
+        "editor::FoldAll" => Some(no_options(argument).map(|()| EditorBinding {
+            id: "editor::FoldAll", operation: Operation::Fold(None),
+        })),
+        "editor::FoldAtLevel" => Some(argument.and_then(Value::as_u64).and_then(|value| u32::try_from(value).ok())
+            .map(|level| EditorBinding { id: "editor::FoldAtLevel", operation: Operation::Fold(Some(level)) })
+            .ok_or(BindingReason::InvalidArgument("FoldAtLevel requires an unsigned nesting level"))),
+        "editor::UnfoldAll" => Some(no_options(argument).map(|()| EditorBinding {
+            id: "editor::UnfoldAll", operation: Operation::UnfoldAll,
+        })),
+        _ => None,
+    };
+    if fold.is_some() {
+        return fold;
+    }
+
     let line_boundary = match name {
         "editor::MoveToBeginningOfLine" => Some(("editor::MoveToBeginningOfLine", true, false)),
         "editor::MoveToEndOfLine" => Some(("editor::MoveToEndOfLine", false, false)),
@@ -184,13 +254,45 @@ pub(crate) fn resolve_editor_action(name: &str, argument: Option<&Value>) -> Opt
         return Some(operation.map(|operation| EditorBinding { id, operation }));
     }
 
-    if name == "editor::SplitSelectionIntoLines" {
-        return Some(flags(argument, [("keep_selections", false)]).and_then(|[keep]| {
-            if !keep {
-                return Err(BindingReason::Unsupported("The editor supports splitting selections while keeping their ranges"));
-            }
-            Ok(EditorBinding { id: "editor::SplitSelectionIntoLines", operation: Operation::SplitSelection })
+    if name == "editor::DeleteToBeginningOfLine" {
+        return Some(flags(argument, [("stop_at_indent", false)]).map(|[indent]| EditorBinding {
+            id: "editor::DeleteToBeginningOfLine", operation: Operation::DeleteLineBoundary(LineBoundary::Start { indent }),
         }));
+    }
+    if name == "editor::DeleteToEndOfLine" {
+        return Some(no_options(argument).map(|()| EditorBinding {
+            id: "editor::DeleteToEndOfLine", operation: Operation::DeleteLineBoundary(LineBoundary::End),
+        }));
+    }
+
+    if name == "editor::DeleteToPreviousWordStart" {
+        return Some(flags(argument, [("ignore_newlines", false), ("ignore_brackets", false)]).and_then(|options| {
+            let reason = match options {
+                [false, false] => return Ok(EditorBinding {
+                    id: "editor::DeleteToPreviousWordStart", operation: Operation::DeletePreviousWord,
+                }),
+                [true, false] => "Source word deletion requires ignore_newlines to be false",
+                [false, true] => "Source word deletion requires ignore_brackets to be false",
+                [true, true] => "Source word deletion requires ignore_newlines and ignore_brackets to be false",
+            };
+            Err(BindingReason::Unsupported(reason))
+        }));
+    }
+
+    if name == "editor::SplitSelectionIntoLines" {
+        return Some(flags(argument, [("keep_selections", false)]).map(|[keep_selections]| EditorBinding {
+            id: "editor::SplitSelectionIntoLines", operation: Operation::SplitSelection { keep_selections },
+        }));
+    }
+
+    let standard = match name {
+        "editor::ToggleSoftWrap" => Some(("editor::ToggleSoftWrap", Operation::ToggleSoftWrap)),
+        "editor::NewlineAbove" => Some(("editor::NewlineAbove", Operation::NewlineAdjacent { above: true })),
+        "editor::NewlineBelow" => Some(("editor::NewlineBelow", Operation::NewlineAdjacent { above: false })),
+        _ => None,
+    };
+    if let Some((id, operation)) = standard {
+        return Some(flags(argument, []).map(|_| EditorBinding { id, operation }));
     }
 
     let command = match name {
@@ -207,18 +309,12 @@ pub(crate) fn resolve_editor_action(name: &str, argument: Option<&Value>) -> Opt
         "editor::DuplicateLineDown" => Some(DuplicateLinesDown),
         "editor::MoveLineUp" => Some(MoveLinesUp),
         "editor::MoveLineDown" => Some(MoveLinesDown),
-        "editor::ToggleComments" => Some(ToggleComments),
         "pane::ActivatePreviousItem" => Some(PreviousTab),
         "pane::ActivateNextItem" => Some(NextTab),
         _ => None,
     };
     if let Some(command) = command {
-        let shape = if command == ToggleComments {
-            bool_options(argument, &[("advance_downwards", false), ("comment_empty_lines", false)])
-        } else {
-            no_options(argument)
-        };
-        return Some(shape.map(|()| command_binding(command)));
+        return Some(no_options(argument).map(|()| command_binding(command)));
     }
 
     use Native::*;
@@ -246,9 +342,6 @@ pub(crate) fn resolve_editor_action(name: &str, argument: Option<&Value>) -> Opt
         "editor::Backspace" => ("editor::Backspace", Backspace),
         "editor::Delete" => ("editor::Delete", Delete),
         "editor::DeleteLine" => ("editor::DeleteLine", DeleteLine),
-        "editor::DeleteToBeginningOfLine" => ("editor::DeleteToBeginningOfLine", DeleteLineStart),
-        "editor::DeleteToEndOfLine" => ("editor::DeleteToEndOfLine", DeleteLineEnd),
-        "editor::DeleteToPreviousWordStart" => ("editor::DeleteToPreviousWordStart", DeletePreviousWord),
         "editor::DeleteToNextWordEnd" => ("editor::DeleteToNextWordEnd", DeleteNextWord),
         "editor::Indent" => ("editor::Indent", Indent),
         "editor::Outdent" => ("editor::Outdent", Outdent),
@@ -267,6 +360,7 @@ pub(crate) fn resolve_editor_action(name: &str, argument: Option<&Value>) -> Opt
         })),
     };
     let shape = match native {
+        PageUp | PageDown => bool_options(argument, &[("center_cursor", false)]),
         SelectNext => bool_options(argument, &[("replace_newest", false)]),
         DeleteNextWord => bool_options(argument, &[("ignore_newlines", false), ("ignore_brackets", false)]),
         _ => no_options(argument),

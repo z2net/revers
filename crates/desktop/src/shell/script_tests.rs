@@ -65,3 +65,39 @@ async fn run_reports_literal_unicode_path_working_directory_both_streams_and_exi
     assert!(output.contains("ошибка"), "{output}");
     Ok(())
 }
+
+#[cfg(windows)]
+#[tokio::test]
+#[ignore = "requires the staged GNU Bash bundle beside this test executable and no REVERS_BASH override"]
+async fn run_uses_only_packaged_tools_from_a_unicode_working_directory() -> anyhow::Result<()> {
+    assert!(std::env::var_os("REVERS_BASH").is_none());
+    let application = std::env::current_exe()?;
+    let expected = application.parent().unwrap().join("bash").join("usr").join("bin").join("bash.exe");
+    let bash = revers_bash::resolve_with(None)?;
+    assert_eq!(bash.path, expected.canonicalize()?);
+
+    let target = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap().join("target");
+    let fixture = tempfile::Builder::new().prefix("bundled-bash-").tempdir_in(target)?;
+    let folder = fixture.path().join("каталог с пробелами");
+    std::fs::create_dir(&folder)?;
+    let script = folder.join("проверка & данные.sh");
+    std::fs::write(folder.join("fixture input.txt"), b"owned portable input\n")?;
+    std::fs::write(&script, concat!(
+        "case \"$(command -v cat)\" in /usr/bin/cat|/bin/cat) ;; *) exit 31 ;; esac\n",
+        "cat -- 'fixture input.txt' || exit 32\n",
+        "printf '%s\\n' \"$0\"\n",
+        "exit 23\n",
+    ))?;
+    let file = SourceFile::read(&script)?;
+    let mut command = script_command(&file, &bash.path)?;
+    command.env("PATH", bash.bundled_child_path(None)?.expect("Expected the packaged utility path"));
+    let (progress, _receive) = async_channel::bounded(1);
+    let (_stop, cancelled) = tokio::sync::oneshot::channel();
+    let output = Mutex::new(Output::new(1024));
+    let result = super::script_process::execute_command(command, cancelled, &output, &progress).await?;
+    assert_eq!(result, "Exited (code 23)");
+    let output = output.into_inner().unwrap().text();
+    assert!(output.contains("owned portable input"), "{output}");
+    assert!(output.contains("./проверка & данные.sh"), "{output}");
+    Ok(())
+}

@@ -5,6 +5,7 @@ use std::rc::Rc;
 
 use anyhow::{Context as _, Result, ensure};
 use cap_std::fs::Dir;
+use gpui_kit::base::actions::{Confirm, SelectDown, SelectFirst, SelectLast, SelectUp};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::dialog::DialogId;
 use gpui_kit::component::highlighter::Diagnostic;
@@ -20,6 +21,7 @@ use lsp_types::{
 use serde_json::Value;
 
 use crate::source::SourceFile;
+use crate::workspace::keymap_actions::MenuCommand;
 
 use super::super::{SourceAction, Sources};
 use super::{Operation, Pending, Target, documents, transport::MAX_FRAME_BYTES};
@@ -74,6 +76,7 @@ pub(super) fn show_rows(
     title: &'static str, detail: Option<String>, rows: Vec<Row>, choose: Option<SelectRow>, apply: Option<ApplyResults>,
     window: &mut Window, cx: &mut App,
 ) -> DialogId {
+    let selectable = choose.is_some() && !rows.is_empty();
     let list = cx.new(|cx| ListState::new(Rows { rows, selected: None, dialog: None, choose }, window, cx)
         .searchable(false));
     let state = list.clone();
@@ -84,7 +87,44 @@ pub(super) fn show_rows(
         let height = px(440.).min((window.viewport_size().height / 2.).max(px(64.)));
         dialog.width(width).title(title).child(v_flex().gap_3()
             .when_some(detail.clone(), |body, detail| body.child(div().text_sm().child(detail)))
-            .child(div().h(height).child(List::new(&state).small()))
+            .child(div().h(height).child(List::new(&state).small()).when(selectable, |list| {
+                let mut context = KeyContext::default();
+                context.add("LspResults");
+                for command in [MenuCommand::Confirm, MenuCommand::Cancel, MenuCommand::SelectNext,
+                    MenuCommand::SelectPrevious, MenuCommand::SelectFirst, MenuCommand::SelectLast]
+                {
+                    context.add(command.context());
+                }
+                let id = dialog_id.clone();
+                let state = state.clone();
+                list.key_context(context).on_action(move |command: &MenuCommand, window, cx| {
+                    let Some(id) = id.get().filter(|&id| window.active_dialog(cx) == Some(id)) else {
+                        cx.propagate();
+                        return;
+                    };
+                    let focus = state.read(cx).focus_handle(cx);
+                    if !focus.contains_focused(window, cx) {
+                        cx.propagate();
+                        return;
+                    }
+                    let action: &dyn Action = match command {
+                        MenuCommand::Confirm => &Confirm { secondary: false },
+                        MenuCommand::SelectNext => &SelectDown,
+                        MenuCommand::SelectPrevious => &SelectUp,
+                        MenuCommand::SelectFirst => &SelectFirst,
+                        MenuCommand::SelectLast => &SelectLast,
+                        MenuCommand::Cancel => {
+                            window.close_dialog_by_id(id, cx);
+                            return;
+                        }
+                        _ => {
+                            cx.propagate();
+                            return;
+                        }
+                    };
+                    focus.dispatch_action(action, window, cx);
+                })
+            }))
             .when_some(apply.clone(), |body, apply| {
                 let id = dialog_id.clone();
                 body.child(Button::new("apply-rename").small().label("Apply to Open Buffers")
@@ -97,6 +137,13 @@ pub(super) fn show_rows(
     });
     id.set(Some(dialog));
     list.update(cx, |list, _| list.delegate_mut().dialog = Some(dialog));
+    if selectable {
+        window.on_next_frame(move |window, cx| {
+            if window.active_dialog(cx) == Some(dialog) {
+                list.read(cx).focus_handle(cx).focus(window, cx);
+            }
+        });
+    }
     dialog
 }
 

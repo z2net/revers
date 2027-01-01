@@ -9,7 +9,7 @@ use revers_api::{Answer, Document, Query, ViewSource};
 use crate::AnalysisPanel;
 
 #[derive(Clone, Copy)]
-enum Kind {
+pub(super) enum Kind {
     Original,
     Working,
     Page,
@@ -78,7 +78,7 @@ impl AnalysisPanel {
             }))
     }
 
-    fn pick_export(&mut self, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn pick_export(&mut self, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
         if !self.can_export_working() {
             return;
         }

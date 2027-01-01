@@ -35,6 +35,7 @@ pub(super) enum ModalAction {
     ReplayRegister,
     ReplayLast,
     HelixLine,
+    HelixGotoLine,
     HelixCollapse,
     HelixKeepNewest,
     HelixTrim,
@@ -116,7 +117,7 @@ pub(super) fn resolve(name: &str, argument: Option<&Value>) -> Option<Result<(&'
         }),
         "vim::StartOfDocument" => action!(StartOfDocument, Move(DocumentStart)),
         "vim::EndOfDocument" => action!(EndOfDocument, Move(DocumentEnd)),
-        "vim::HelixGotoLine" => action!(HelixGotoLine, Move(DocumentEnd)),
+        "vim::HelixGotoLine" => action!(HelixGotoLine, HelixGotoLine),
         "vim::NextLineStart" => action!(NextLineStart, Move(NextLine { down: true })),
         "vim::PreviousLineStart" => action!(PreviousLineStart, Move(NextLine { down: false })),
         "vim::NextWordStart" => action!(NextWordStart, [("ignore_punctuation", false)], |[big]| {
@@ -181,18 +182,10 @@ pub(super) fn resolve(name: &str, argument: Option<&Value>) -> Option<Result<(&'
         "vim::BackQuotes" => action!(BackQuotes, Object(TextObject::Quote('`'))),
         "vim::DoubleQuotes" => action!(DoubleQuotes, Object(TextObject::Quote('"'))),
         "vim::VerticalBars" => action!(VerticalBars, Object(TextObject::Quote('|'))),
-        "vim::Parentheses" => action!(Parentheses, [("opening", false)], |[_opening]| {
-            Object(TextObject::Pair { left: '(', right: ')' })
-        }),
-        "vim::SquareBrackets" => action!(SquareBrackets, [("opening", false)], |[_opening]| {
-            Object(TextObject::Pair { left: '[', right: ']' })
-        }),
-        "vim::CurlyBrackets" => action!(CurlyBrackets, [("opening", false)], |[_opening]| {
-            Object(TextObject::Pair { left: '{', right: '}' })
-        }),
-        "vim::AngleBrackets" => action!(AngleBrackets, [("opening", false)], |[_opening]| {
-            Object(TextObject::Pair { left: '<', right: '>' })
-        }),
+        "vim::Parentheses" => pair_object("vim::Parentheses", argument, '(', ')'),
+        "vim::SquareBrackets" => pair_object("vim::SquareBrackets", argument, '[', ']'),
+        "vim::CurlyBrackets" => pair_object("vim::CurlyBrackets", argument, '{', '}'),
+        "vim::AngleBrackets" => pair_object("vim::AngleBrackets", argument, '<', '>'),
         "vim::PushFindForward" => action!(PushFindForward, [("before", false), ("multiline", false)],
             |[adjacent, multiline]| PushFind(Find { forward: true, adjacent, multiline })),
         "vim::PushFindBackward" => action!(PushFindBackward, [("after", false), ("multiline", false)],
@@ -242,4 +235,15 @@ pub(super) fn resolve(name: &str, argument: Option<&Value>) -> Option<Result<(&'
         }
         _ => None,
     }
+}
+
+fn pair_object(id: &'static str, argument: Option<&Value>, left: char, right: char)
+    -> Option<Result<(&'static str, ModalAction), BindingReason>>
+{
+    Some(flags(argument, [("opening", false)]).and_then(|[opening]| {
+        if opening {
+            return Err(BindingReason::Unsupported("The opening-delimiter search form has no exact Source operation"));
+        }
+        Ok((id, ModalAction::Object(TextObject::Pair { left, right })))
+    }))
 }

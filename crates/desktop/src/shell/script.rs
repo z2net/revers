@@ -21,7 +21,7 @@ use crate::settings::EnvironmentDestination;
 use self::environment::EnvironmentRun;
 use self::launch_form::LaunchForm;
 use self::tasks::ProjectTasks;
-pub(crate) use self::tasks::{ReadTaskContext, SourceContext, TaskContext};
+pub(crate) use self::tasks::{ReadTaskContext, SourceContext, TaskContext, TaskSelection};
 
 enum LocalRun {
     Script { file: SourceFile, program: Option<PathBuf> },

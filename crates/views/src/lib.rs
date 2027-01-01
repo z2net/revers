@@ -1,6 +1,7 @@
 mod edits;
 mod export;
 mod hex;
+pub mod keymap;
 mod navigation;
 mod open;
 mod projection;

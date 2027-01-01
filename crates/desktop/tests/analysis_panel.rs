@@ -326,6 +326,7 @@ fn hex_grid_follows_bytes_across_lanes_pages_and_widths(cx: &mut TestAppContext)
 
     cx.update(|cx| {
         gpui_kit::init(cx);
+        cx.bind_keys(revers_views::keymap::hex_default_bindings());
         cx.set_reduce_motion(true);
         cx.global_mut::<gpui_kit::component::Theme>().mono_font_size = px(16.);
     });
